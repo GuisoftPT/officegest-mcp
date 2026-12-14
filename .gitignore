@@ -1,0 +1,33 @@
+# Segredos e configuração local
+.env
+
+# Audit log local (secção 3.2) — runtime, não código
+officegest_mcp_audit.jsonl
+
+# Versão completa de rotas com módulos internos — nunca commitar (secção 3.1)
+endpoints_officegest_internal.txt
+docs/endpoints_officegest_internal.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+dist/
+build/
+
+# Ambientes virtuais
+.venv/
+venv/
+
+# Editores/OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

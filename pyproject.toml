@@ -1,0 +1,69 @@
+[project]
+name = "officegest-mcp"
+version = "1.2.6"
+description = "Liga o assistente Claude à API v2 do Officegest."
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+dependencies = [
+    # Fixado em <2: a mcp 2.x renomeou FastMCP para MCPServer com API
+    # diferente (confirmado por teste real — a instalação sem limite
+    # superior partiu o arranque do servidor). FastMCP é o que a maioria
+    # dos exemplos MCP ainda usa; a migração para 2.x fica para mais tarde.
+    "mcp>=1.2.0,<2.0.0",
+    # Limite superior em todas: o wheel é instalado nos clientes com `uvx`, que
+    # resolve as versões no momento; uma versão maior nova não pode partir o
+    # arranque (como aconteceu com a mcp 2.x).
+    "anyio>=4.0,<5",
+    "httpx>=0.27,<1",
+    "pydantic>=2.7,<3",
+    "python-dotenv>=1.0,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    # Testes em paralelo (pytest -n 4), também usado na CI.
+    "pytest-xdist>=3.6",
+    # Adicionados (2026-09-01) numa auditoria geral do projeto — o
+    # .gitignore já reservava .mypy_cache/.ruff_cache desde o início, mas
+    # nenhum dos dois tinha sido instalado nem configurado até agora. Uma
+    # primeira passagem apanhou 2 bugs reais (não só estilo): um parâmetro
+    # `transport` de OfficegestClient tipado com a classe base síncrona
+    # errada do httpx, e um `zip()` sem `strict=True` na validação de NIF.
+    "ruff>=0.6",
+    "mypy>=1.11",
+    # Só para o manual em PDF de scripts/gerar_pacote_cliente.py.
+    "reportlab>=4.0",
+]
+
+[project.scripts]
+officegest-mcp = "officegest_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+# Só o pacote: o wheel é o que vai para os clientes (scripts/gerar_pacote_cliente.py).
+packages = ["officegest_mcp"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# Conjunto focado em bugs reais (pyflakes, bugbear, simplificações,
+# comprehensions, armadilhas comuns, performance) — deliberadamente sem
+# regras de estilo pedantes (docstrings obrigatórias, `assert` proibido em
+# testes, etc.) que não se aplicam às convenções já estabelecidas deste
+# projeto e gerariam milhares de avisos sem valor real.
+select = ["E4", "E7", "E9", "F", "B", "SIM", "C4", "PIE", "RUF", "PERF"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+files = ["officegest_mcp", "tests"]
