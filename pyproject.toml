@@ -1,6 +1,6 @@
 [project]
 name = "officegest-mcp"
-version = "1.2.6"
+version = "1.2.7"
 description = "Liga o assistente Claude à API v2 do Officegest."
 requires-python = ">=3.12"
 license = { file = "LICENSE" }

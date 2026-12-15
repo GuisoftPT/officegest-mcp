@@ -35,9 +35,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             nome: parte do nome ou designação social (pesquisa "contém",
                 ao contrário de `procurar_clientes`).
-            nif: NIF exato do fornecedor.
+            nif: NIF do fornecedor, exato: devolve todas as fichas com
+                esse NIF (pode haver mais de uma) e nenhuma com só parte
+                dele.
             ativo: True = só ativos; False = só inativos; omitido =
-                todos.
+                todos (a API não exclui os inativos por omissão).
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -50,7 +52,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         if nome is not None:
             params["name"] = nome
         if nif is not None:
-            params["tax_id"] = nif
+            # Sem operador, a API procura o NIF por "contém".
+            params["filter[tax_id][eq]"] = nif
         if ativo is not None:
             params["active"] = ativo
         if limit is not None:
