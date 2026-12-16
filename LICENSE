@@ -1,21 +1,21 @@
-Copyright (c) 2026 GUISOFT. Todos os direitos reservados.
+MIT License
 
-Este software é disponibilizado aos clientes do Officegest para ligarem
-assistentes de IA à API v2 da sua própria licença Officegest.
+Copyright (c) 2026 GUISOFT
 
-É permitido:
-- descarregar, instalar e executar este software para uso interno da
-  empresa titular de uma licença Officegest ativa;
-- consultar o código-fonte para avaliar o seu funcionamento e segurança.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-Não é permitido, sem autorização escrita da GUISOFT:
-- redistribuir, vender, sublicenciar ou disponibilizar este software, no
-  todo ou em parte, a terceiros;
-- usá-lo com outro sistema que não o Officegest;
-- publicar versões modificadas.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-O SOFTWARE É FORNECIDO "TAL COMO ESTÁ", SEM GARANTIAS DE QUALQUER TIPO,
-EXPRESSAS OU IMPLÍCITAS. EM CASO ALGUM A GUISOFT SERÁ RESPONSÁVEL POR
-DANOS DECORRENTES DO SEU USO, NA MEDIDA PERMITIDA PELA LEI.
-
-Suporte: https://help.officegest.com
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

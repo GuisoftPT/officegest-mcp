@@ -170,5 +170,4 @@ Exemplo: um assistente de oficina só de consulta usa
 
 ## Licença
 
-Software proprietário da GUISOFT, para uso pelos clientes Officegest com a
-sua própria licença. Ver [LICENSE](LICENSE).
+Código aberto, licença MIT. Ver [LICENSE](LICENSE).
