@@ -9,9 +9,99 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 
 from ..client import OfficegestClient
-from ._shared import acrescentar_dias_atraso, mesclar_extra, validar_data_iso
+from ._shared import (
+    acrescentar_dias_atraso,
+    acrescentar_filtros,
+    mesclar_extra,
+    parametros_pagina,
+    simular_escrita,
+    validar_data_iso,
+)
 from ..errors import OfficegestNotFoundError
 from ..models.entidades import Cliente, ClienteNovo, nif_pt_valido
+
+_TIPOS_CONTACTO = (
+    "phone", "mobile", "fax", "email", "website",
+    "linkedin", "facebook", "instagram", "twitter", "youtube",
+)
+_TIPOS_TELEFONE = ("phone", "mobile", "fax")
+_TIPOS_PRINCIPAL = ("email", "phone", "mobile")
+_CAMPOS_FIXOS_CONTACTO = (
+    "contact_id", "contact_type", "phone", "phone_prefix", "email", "website",
+    "social", "description", "address_id", "entity_type", "entity_id",
+)
+
+
+def _dados_contacto(
+    tipo: str,
+    valor: str,
+    indicativo: str,
+    descricao: str | None,
+    id_morada: int | None,
+    extra: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Corpo de criação/alteração de um contacto de cliente: o valor vai
+    para o campo que a API espera para o tipo indicado."""
+    if tipo not in _TIPOS_CONTACTO:
+        raise ValueError(
+            f"Tipo de contacto '{tipo}' inválido. Usa um de: {', '.join(_TIPOS_CONTACTO)}."
+        )
+    valor = valor.strip()
+    if not valor:
+        raise ValueError("Indica o valor do contacto (número, email, endereço ou perfil).")
+    dados: dict[str, Any] = {"contact_type": tipo}
+    if tipo in _TIPOS_TELEFONE:
+        dados["phone_prefix"] = indicativo.strip().lstrip("+")
+        dados["phone"] = valor
+    elif tipo == "email":
+        dados["email"] = valor
+    elif tipo == "website":
+        dados["website"] = valor
+    else:
+        dados["social"] = valor
+    if descricao is not None:
+        dados["description"] = descricao
+    if id_morada is not None:
+        dados["address_id"] = id_morada
+    if extra:
+        fixos = sorted(set(extra) & set(_CAMPOS_FIXOS_CONTACTO))
+        if fixos:
+            raise ValueError(
+                f"Os campos {fixos} têm parâmetro próprio ou não se alteram; "
+                "retira-os de `extra`."
+            )
+        dados.update({k: int(v) if isinstance(v, bool) else v for k, v in extra.items()})
+    return dados
+
+
+_USOS_CONTACTO = ("is_billing", "is_commercial", "is_technical", "is_whatsapp", "send_email")
+
+
+def _separar_telefone(contacto: str) -> tuple[str | None, str]:
+    """"+351.211000000" -> ("351", "211000000"); sem indicativo -> (None, valor)."""
+    texto = contacto.strip()
+    if texto.startswith("+") and "." in texto:
+        prefixo, numero = texto[1:].split(".", 1)
+        return prefixo, numero
+    return None, texto
+
+
+async def _ler_contactos_cliente(
+    client: OfficegestClient, id_cliente: int, tipo: str | None = None
+) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {"limit": 250, "page": 1}
+    if tipo is not None:
+        params["filter[contact_type]"] = tipo
+    contactos: list[dict[str, Any]] = []
+    while True:
+        resposta = await client.get(f"/entities/customers/{id_cliente}/contacts", params=params)
+        if not isinstance(resposta, dict):
+            break
+        contactos.extend(resposta.get("data", []))
+        if not resposta.get("meta", {}).get("has_more") or params["page"] >= 20:
+            break
+        params["page"] += 1
+    return contactos
 
 
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
@@ -23,6 +113,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         telefone: str | None = None,
         telemovel: str | None = None,
         id_cliente: int | None = None,
+        com_moradas: bool | None = None,
+        filtro_moradas: dict[str, dict[str, Any]] | None = None,
+        excluir_consumidor_final: bool | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -43,6 +136,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             telemovel: telemóvel.
             id_cliente: ID interno do cliente. Não existe um código de
                 cliente separado do ID.
+            com_moradas: `True` inclui em cada cliente as moradas
+                adicionais ("addresses").
+            filtro_moradas: só clientes com uma morada adicional que
+                cumpra {campo: {operador: valor}}, ex. `{"city": {"eq":
+                "Leiria"}}`; campos e operadores de `listar_moradas_cliente`.
+                Inclui as moradas na resposta.
+            excluir_consumidor_final: `True` deixa de fora o cliente
+                genérico "Consumidor Final" configurado na empresa.
             limit: máximo de resultados por página (omissão da API: 15).
             page: número da página, a partir de 1 (omissão: 1).
 
@@ -50,8 +151,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "clientes": lista de {"id", "name", "tax_id", "address",
             "city", "postal_code", "country_code", "active", "type" ("E"
             empresa, "I" empresário em nome individual, "P" particular);
-            email/phone/mobile_phone só quando preenchidos}; "pagina",
-            "por_pagina", "tem_mais" (sem total de registos).
+            email/phone/mobile_phone só quando preenchidos; "addresses"
+            com `com_moradas`}; "pagina", "por_pagina", "tem_mais" (sem
+            total de registos).
 
         Erros:
             422 se `email` não for um endereço válido.
@@ -69,6 +171,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["mobile_phone"] = telemovel
         if id_cliente is not None:
             params["id"] = id_cliente
+        if filtro_moradas:
+            # A API só aplica o filtro das moradas quando as inclui.
+            com_moradas = True
+            acrescentar_filtros(params, filtro_moradas, "address_filter[filter]")
+        if com_moradas is not None:
+            params["with_addresses"] = int(com_moradas)
+        if excluir_consumidor_final is not None:
+            params["exclude_final_customer"] = int(excluir_consumidor_final)
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -334,36 +444,53 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_historico_documentos_cliente(
         id_cliente: int,
+        inicio: str | None = None,
+        fim: str | None = None,
+        tipo_documento: str | None = None,
         limit: int | None = None,
+        page: int | None = None,
     ) -> dict[str, Any]:
         """Lista os movimentos de conta corrente de um cliente, documento a
-        documento (faturas, recibos, notas de crédito...), com débito,
-        crédito e saldo acumulado (`GET
+        documento (faturas, recibos, notas de crédito...), do mais recente
+        para o mais antigo, com débito, crédito e saldo acumulado (`GET
         /entities/customers/{id}/movements`).
 
         Para o total vendido por mês, usa `obter_vendas_mensais_cliente`;
         para só os documentos ainda por pagar, `listar_dividas_cliente`.
-        Sem paginação nem indicação de que há mais: a lista pode estar
-        incompleta. Se vierem tantos movimentos como o `limit` pedido,
-        repete com um `limit` maior.
 
         Args:
             id_cliente: ID interno do cliente ("id" de
                 `procurar_clientes`).
-            limit: máximo de movimentos a devolver (omissão definida pela
-                API).
+            inicio: só documentos desde este dia, "AAAA-MM-DD".
+            fim: só documentos até este dia, "AAAA-MM-DD".
+            tipo_documento: só este tipo de documento, ex. "FT", "RE", "NC"
+                (o "document_type" da resposta).
+            limit: máximo de movimentos por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
             "movimentos": lista de {"date", "document_type",
             "document_number", "state", "debit", "credit", "balance",
-            "due_date", "total", "is_receipt"}.
+            "due_date", "total", "is_receipt"}; "saldo" (saldo atual da
+            conta, não só da página); "pagina", "por_pagina", "tem_mais".
 
         Erros:
-            404 se não existir cliente com esse ID.
+            404 se não existir cliente com esse ID. `ValueError` se uma
+            data não for "AAAA-MM-DD" válida.
         """
         params: dict[str, Any] = {}
+        if inicio is not None:
+            validar_data_iso(inicio, "inicio")
+            params["start_date"] = inicio
+        if fim is not None:
+            validar_data_iso(fim, "fim")
+            params["end_date"] = fim
+        if tipo_documento is not None:
+            params["type"] = tipo_documento
         if limit is not None:
             params["limit"] = limit
+        if page is not None:
+            params["page"] = page
 
         try:
             response = await client.get(
@@ -377,11 +504,19 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 body=exc.body,
             ) from exc
 
-        return {"movimentos": response.get("data", [])}
+        meta = response.get("meta", {})
+        return {
+            "movimentos": response.get("data", []),
+            "saldo": meta.get("balance"),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def listar_moradas_cliente(
         id_cliente: int,
+        filtros: dict[str, dict[str, Any]] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -392,6 +527,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_cliente: ID interno do cliente ("id" de
                 `procurar_clientes`).
+            filtros: {campo: {operador: valor}}, ex. `{"city": {"eq":
+                "Leiria"}}`. description, address, city: eq, ct (contém),
+                sw, ew; postal_code: eq, sw; country_code: eq, in (lista);
+                phone, tax_id, contact: eq, ct; id: eq.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -402,6 +541,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "por_pagina", "tem_mais".
         """
         params: dict[str, Any] = {}
+        acrescentar_filtros(params, filtros)
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -537,8 +677,301 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
+    async def listar_contactos_cliente(
+        id_cliente: int,
+        tipo: str | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
+        """Lista os contactos (telefones, emails, sites, redes sociais) de
+        um cliente, com o principal de cada tipo e os usos (faturação,
+        comercial, técnico, WhatsApp, envio de documentos) (`GET
+        /entities/customers/{id}/contacts`). O email e o telefone da
+        ficha vêm também em `obter_cliente`; pessoas de contacto são
+        outra coisa (`procurar_contactos`).
+
+        Args:
+            id_cliente: ID interno do cliente ("id" de
+                `procurar_clientes`).
+            tipo: só contactos deste tipo: "phone", "mobile", "fax",
+                "email", "website", "linkedin", "facebook", "instagram",
+                "twitter" ou "youtube"; omissão todos.
+            limit: máximo por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
+        Returns:
+            "contactos": lista de {"id" (usa em
+            `atualizar_contacto_cliente`), "contact_type", "contact" (os
+            telefones vêm como "+351.211000000"), "description",
+            "preferential" (principal do tipo), "address_id" (só nos de
+            uma morada), "is_billing", "is_commercial", "is_technical",
+            "is_whatsapp", "send_email"}; "pagina", "por_pagina",
+            "tem_mais".
+
+        Erros:
+            404 se não existir cliente com esse ID.
+        """
+        params: dict[str, Any] = {}
+        if tipo is not None:
+            params["filter[contact_type]"] = tipo
+        if limit is not None:
+            params["limit"] = limit
+        if page is not None:
+            params["page"] = page
+
+        try:
+            response = await client.get(
+                f"/entities/customers/{id_cliente}/contacts", params=params
+            )
+        except OfficegestNotFoundError as exc:
+            raise OfficegestNotFoundError(
+                status_code=exc.status_code,
+                message=f"Não existe nenhum cliente com o ID {id_cliente} no Officegest.",
+                endpoint=exc.endpoint,
+                body=exc.body,
+            ) from exc
+
+        meta = response.get("meta", {})
+        return {
+            "contactos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
+
+    @mcp.tool()
+    async def criar_contacto_cliente(
+        id_cliente: int,
+        tipo: str,
+        valor: str,
+        descricao: str | None = None,
+        indicativo: str = "351",
+        id_morada: int | None = None,
+        extra: dict[str, Any] | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Acrescenta um contacto (telefone, email, site ou rede social) a
+        um cliente (`POST /entities/customers/{id}/contacts`). Sem
+        `confirm=True` só simula. A API não deixa apagar contactos: um
+        contacto criado por engano só se corrige com
+        `atualizar_contacto_cliente`. Um email com "send_email" passa a
+        receber os documentos do cliente. Para tornar o contacto o
+        principal do tipo, usa depois
+        `atualizar_contacto_principal_cliente`.
+
+        Args:
+            id_cliente: ID interno do cliente ("id" de
+                `procurar_clientes`).
+            tipo: "phone", "mobile", "fax", "email", "website",
+                "linkedin", "facebook", "instagram", "twitter" ou
+                "youtube".
+            valor: o número (sem indicativo), o email, o endereço do site
+                ou o perfil da rede social.
+            descricao: texto livre (ex. "Contabilidade").
+            indicativo: indicativo do país sem "+", só para "phone",
+                "mobile" e "fax"; omissão "351".
+            id_morada: ID de uma morada do cliente ("id" de
+                `listar_moradas_cliente`) a que o contacto pertence;
+                omissão: contacto do cliente.
+            extra: usos do contacto, com nomes da API e valor true/false:
+                "is_billing", "is_commercial", "is_technical",
+                "is_whatsapp", "send_email" (enviar documentos para este
+                email).
+            confirm: True cria de facto; omissão False (só simula).
+
+        Returns:
+            Com confirm=False, a simulação ("simulacao", "aviso",
+            "pedido"). Com confirm=True, "criado" e "contacto" (o
+            contacto criado, como em `listar_contactos_cliente`, ou null
+            se não for possível identificá-lo).
+
+        Erros:
+            422 se o tipo ou o valor forem inválidos (ex. "Invalid
+            Email", "Invalid contact number").
+        """
+        dados = _dados_contacto(tipo, valor, indicativo, descricao, id_morada, extra)
+        endpoint = f"/entities/customers/{id_cliente}/contacts"
+        if not confirm:
+            return simular_escrita(
+                f"acrescentar o contacto {tipo} '{valor}' ao cliente {id_cliente}",
+                "POST",
+                endpoint,
+                dados,
+            )
+        await client.post(endpoint, json=dados)
+
+        # A resposta não traz o ID do contacto criado: procura-o na lista.
+        alvo = valor.strip().replace(" ", "").lower()
+        candidatos = [
+            c
+            for c in await _ler_contactos_cliente(client, id_cliente, tipo)
+            if str(c.get("contact", "")).replace(" ", "").lower().endswith(alvo)
+        ]
+        contacto = max(candidatos, key=lambda c: c.get("id") or 0) if candidatos else None
+        return {"criado": True, "contacto": contacto}
+
+    @mcp.tool()
+    async def atualizar_contacto_cliente(
+        id_cliente: int,
+        id_contacto: int,
+        valor: str | None = None,
+        descricao: str | None = None,
+        tipo: str | None = None,
+        indicativo: str | None = None,
+        id_morada: int | None = None,
+        extra: dict[str, Any] | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Altera um contacto de um cliente (`POST
+        /entities/customers/{id}/contacts/update`). Sem `confirm=True` só
+        simula. Indica só o que muda: o resto é lido do contacto atual e
+        reenviado, porque a API substitui o contacto inteiro (o que não
+        se envia, como a descrição ou os usos, é apagado). Um contacto
+        de outro cliente é recusado.
+
+        Args:
+            id_cliente: ID interno do cliente ("id" de
+                `procurar_clientes`).
+            id_contacto: ID do contacto ("id" de
+                `listar_contactos_cliente`).
+            valor: novo número (sem indicativo), email, endereço do site
+                ou perfil; omissão: não muda.
+            descricao: nova descrição; "" apaga-a; omissão: não muda.
+            tipo: novo tipo (valores de `criar_contacto_cliente`); ao
+                mudar o tipo, indica também `valor`. Omissão: não muda.
+            indicativo: indicativo do país sem "+", só para telefones;
+                omissão: o atual (ou "351").
+            id_morada: ID da morada do cliente a que o contacto pertence
+                ("id" de `listar_moradas_cliente`); omissão: não muda.
+            extra: usos a mudar, com nomes da API e valor true/false:
+                "is_billing", "is_commercial", "is_technical",
+                "is_whatsapp", "send_email"; os não indicados mantêm-se.
+            confirm: True altera de facto; omissão False (só simula).
+
+        Returns:
+            Com confirm=False, a simulação ("simulacao", "aviso",
+            "pedido", "atual"). Com confirm=True, "atualizado" e
+            "contacto" (o contacto já alterado, ou null se não aparecer
+            na lista).
+
+        Erros:
+            403 se o contacto não for deste cliente. 422 se o tipo ou o
+            valor forem inválidos.
+        """
+        try:
+            contactos = await _ler_contactos_cliente(client, id_cliente)
+        except OfficegestNotFoundError as exc:
+            raise OfficegestNotFoundError(
+                status_code=exc.status_code,
+                message=f"Não existe nenhum cliente com o ID {id_cliente} no Officegest.",
+                endpoint=exc.endpoint,
+                body=exc.body,
+            ) from exc
+        atual = next((c for c in contactos if c.get("id") == id_contacto), None)
+        if atual is None:
+            raise ValueError(
+                f"O cliente {id_cliente} não tem nenhum contacto com o ID {id_contacto}. "
+                "Vê os contactos em `listar_contactos_cliente`."
+            )
+
+        tipo_atual = str(atual.get("contact_type", ""))
+        tipo_final = tipo or tipo_atual
+        if tipo_final != tipo_atual and valor is None:
+            raise ValueError("Ao mudar o tipo do contacto, indica também o novo `valor`.")
+        prefixo_atual, valor_atual = (
+            _separar_telefone(str(atual.get("contact", "")))
+            if tipo_atual in _TIPOS_TELEFONE
+            else (None, str(atual.get("contact", "")))
+        )
+        usos = {k: int(bool(atual.get(k))) for k in _USOS_CONTACTO}
+        if extra:
+            usos.update(extra)
+        dados = {
+            "contact_id": id_contacto,
+            **_dados_contacto(
+                tipo_final,
+                valor if valor is not None else valor_atual,
+                indicativo or prefixo_atual or "351",
+                descricao if descricao is not None else atual.get("description"),
+                id_morada if id_morada is not None else atual.get("address_id"),
+                usos,
+            ),
+        }
+        endpoint = f"/entities/customers/{id_cliente}/contacts/update"
+        if not confirm:
+            return simular_escrita(
+                f"alterar o contacto {id_contacto} do cliente {id_cliente}",
+                "POST",
+                endpoint,
+                dados,
+                atual=atual,
+            )
+        await client.post(endpoint, json=dados)
+
+        # A resposta só traz um contador de linhas, que pode ser 0 mesmo
+        # com a alteração feita: devolve o contacto lido de novo.
+        contacto = next(
+            (
+                c
+                for c in await _ler_contactos_cliente(client, id_cliente, tipo_final)
+                if c.get("id") == id_contacto
+            ),
+            None,
+        )
+        return {"atualizado": True, "contacto": contacto}
+
+    @mcp.tool()
+    async def atualizar_contacto_principal_cliente(
+        id_cliente: int,
+        id_contacto: int,
+        id_morada: int | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Torna um contacto o principal do seu tipo no cliente (`POST
+        /entities/customers/{id}/contacts/set-main`); o anterior deixa de
+        o ser. Só para "email", "phone" e "mobile". Sem `confirm=True` só
+        simula. O email principal é, em regra, para onde seguem os
+        documentos do cliente.
+
+        Args:
+            id_cliente: ID interno do cliente ("id" de
+                `procurar_clientes`).
+            id_contacto: ID do contacto ("id" de
+                `listar_contactos_cliente`).
+            id_morada: ID da morada do contacto, se for de uma morada
+                ("address_id" de `listar_contactos_cliente`); omissão:
+                contacto do cliente.
+            confirm: True altera de facto; omissão False (só simula).
+
+        Returns:
+            Com confirm=False, a simulação ("simulacao", "aviso",
+            "pedido"). Com confirm=True, {"atualizado": true}.
+
+        Erros:
+            403 se o contacto não existir ou for de outro cliente. 422 se
+            o contacto não for email, telefone ou telemóvel.
+        """
+        dados: dict[str, Any] = {"contact_id": id_contacto}
+        if id_morada is not None:
+            dados["address_id"] = id_morada
+        endpoint = f"/entities/customers/{id_cliente}/contacts/set-main"
+        if not confirm:
+            return simular_escrita(
+                f"tornar o contacto {id_contacto} o principal do seu tipo no cliente "
+                f"{id_cliente} (só {', '.join(_TIPOS_PRINCIPAL)})",
+                "POST",
+                endpoint,
+                dados,
+            )
+        await client.post(endpoint, json=dados)
+        return {"atualizado": True}
+
+    @mcp.tool()
     async def listar_dividas_cliente(
         id_cliente: int,
+        inicio: str | None = None,
+        fim: str | None = None,
+        filtros: dict[str, dict[str, Any]] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -554,6 +987,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_cliente: ID interno do cliente ("id" de
                 `procurar_clientes`).
+            inicio: só documentos com data desde este dia, "AAAA-MM-DD".
+            fim: só documentos com data até este dia, "AAAA-MM-DD".
+            filtros: {campo: {operador: valor}}, ex. `{"days_late":
+                {"lte": -30}}`. date, due_date, total, amount_to_pay,
+                days_late: eq, gt, gte, lt, lte; type (ex. "FT"),
+                document_number, payment_method: eq, ct (contém), sw, ew,
+                in (lista).
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -565,8 +1005,19 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             ao contrário de "dias_atraso": negativo = vencida; usa
             "dias_atraso"), "payment_method", "litigious"}; "pagina",
             "por_pagina", "tem_mais".
+
+        Erros:
+            `ValueError` se uma data não for "AAAA-MM-DD" válida. 422 se um
+            campo ou operador de `filtros` não for aceite.
         """
         params: dict[str, Any] = {}
+        if inicio is not None:
+            validar_data_iso(inicio, "inicio")
+            params["filter[start_date]"] = inicio
+        if fim is not None:
+            validar_data_iso(fim, "fim")
+            params["filter[end_date]"] = fim
+        acrescentar_filtros(params, filtros)
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -582,7 +1033,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         }
 
     @mcp.tool()
-    async def listar_areas_negocio_cliente(id_cliente: int) -> dict[str, Any]:
+    async def listar_areas_negocio_cliente(
+        id_cliente: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista as áreas de negócio associadas a um cliente (`GET
         /entities/customers/{id}/business-areas`). Normalmente vem vazia;
         a estrutura de cada área não está documentada.
@@ -590,30 +1045,57 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_cliente: ID interno do cliente ("id" de
                 `procurar_clientes`).
+            limit: máximo de resultados por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
-            "areas": lista de áreas de negócio (pode vir vazia).
+            "areas": lista de áreas de negócio (pode vir vazia);
+            "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/entities/customers/{id_cliente}/business-areas")
-        return {"areas": response.get("data", [])}
+        response = await client.get(
+            f"/entities/customers/{id_cliente}/business-areas",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "areas": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_campos_extra_cliente(id_cliente: int) -> dict[str, Any]:
+    async def listar_campos_extra_cliente(
+        id_cliente: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os campos extra (personalizados) definidos para clientes,
         com o valor de cada um neste cliente (`GET
-        /entities/customers/{id}/extra-fields`). Sem paginação.
+        /entities/customers/{id}/extra-fields`).
 
         Args:
             id_cliente: ID interno do cliente ("id" de
                 `procurar_clientes`).
+            limit: máximo de campos por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
             "campos": lista de {"id", "name", "group", "value" (vazio se
             nunca preenchido), "type_description" (ex. "number",
-            "select"), "show_in_bill"}.
+            "select"), "show_in_bill"}; "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/entities/customers/{id_cliente}/extra-fields")
-        return {"campos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/customers/{id_cliente}/extra-fields",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "campos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def atualizar_campos_extra_cliente(
@@ -662,6 +1144,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def listar_tabela_precos_cliente(
         id_cliente: int,
         id_artigo: str | None = None,
+        filtros: dict[str, dict[str, Any]] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -677,6 +1160,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 `procurar_clientes`).
             id_artigo: só as regras deste artigo (código do artigo, ver
                 `procurar_artigos`).
+            filtros: {campo: {operador: valor}}, ex. `{"brand_id": {"eq":
+                3}}`. family_code, subfamily_code, subsubfamily_code,
+                brand_id, article_type ("N"/"S"), payment_method_code,
+                currency_code: eq, in (lista); article_id: eq, ct, sw, ew,
+                in; value, discount: eq, gt, gte, lt, lte.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -687,6 +1175,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         params: dict[str, Any] = {}
         if id_artigo is not None:
             params["article_id"] = id_artigo
+        acrescentar_filtros(params, filtros)
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -804,6 +1293,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def listar_clientes(
         filtros: dict[str, dict[str, Any]] | None = None,
         pesquisa: str | None = None,
+        areas_negocio: list[int] | None = None,
+        so_consumidor_final: bool | None = None,
         ordenar_por: str | None = None,
         cursor: str | None = None,
         limit: int | None = None,
@@ -824,6 +1315,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 lte, in (lista). created_at/updated_at: eq, gte, lte.
                 active, type ("E"/"I"/"P"): eq.
             pesquisa: texto livre a procurar em vários campos.
+            areas_negocio: só clientes ligados a alguma destas áreas de
+                negócio do CRM (IDs, ver `listar_areas_negocio_cliente`).
+            so_consumidor_final: `True` devolve só o cliente genérico
+                "Consumidor Final" configurado na empresa.
             ordenar_por: campo de ordenação, com "-" à frente para
                 descendente (ex. "-created_at"); omissão: nome.
             cursor: valor de "cursor_seguinte" de uma chamada anterior;
@@ -839,20 +1334,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             são) ou o cursor for inválido.
         """
         params: dict[str, Any] = {}
-        for campo, operadores in (filtros or {}).items():
-            if not isinstance(operadores, dict) or not operadores:
-                raise ValueError(
-                    f"O filtro '{campo}' tem de ser {{operador: valor}}, ex. "
-                    '{"ct": "Silva"}.'
-                )
-            for operador, valor in operadores.items():
-                if isinstance(valor, bool):
-                    valor = int(valor)
-                elif isinstance(valor, (list, tuple)):
-                    valor = ",".join(str(v) for v in valor)
-                params[f"filter[{campo}][{operador}]"] = valor
+        acrescentar_filtros(params, filtros)
         if pesquisa is not None:
             params["search"] = pesquisa
+        if areas_negocio:
+            params["filter[business_areas][]"] = list(areas_negocio)
+        if so_consumidor_final is not None:
+            params["get_final_customer"] = int(so_consumidor_final)
         if ordenar_por is not None:
             params["sort"] = ordenar_por
         if cursor is not None:

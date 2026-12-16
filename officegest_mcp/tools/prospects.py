@@ -16,6 +16,7 @@ from ._shared import (
     registar_tools_eliminacao,
 )
 from ..errors import OfficegestNotFoundError
+from ._shared import acrescentar_filtros, parametros_pagina
 
 
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
@@ -24,6 +25,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         nome: str | None = None,
         nif: str | None = None,
         ativo: bool | None = None,
+        pesquisa: str | None = None,
+        filtros: dict[str, dict[str, Any]] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -35,9 +38,17 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             nome: filtra por nome; correspondência parcial (ex. "Silva"
                 encontra "João Silva").
-            nif: filtra pelo NIF do prospect (campo "tax_id").
+            nif: NIF do prospect (campo "tax_id"), exato.
             ativo: True só ativos, False só inativos; omitido devolve
                 ambos.
+            pesquisa: texto livre (contém) no nome, NIF, email, cidade e
+                telemóvel.
+            filtros: {campo: {operador: valor}}, ex. `{"city": {"ct":
+                "Porto"}}`. Operadores: eq, neq, gt, gte, lt, lte, like, ct
+                (contém), nlike, sw, ew, in, nin (lista). Campos: name,
+                tax_id, email, address, city, district_id, postal_code,
+                country_code, phone, mobile_phone, seller_code (comercial),
+                created_at; active: eq, neq.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -46,14 +57,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             nas outras tools de prospect), "name", "tax_id", "email",
             "mobile_phone", "city", "active"}. "pagina", "por_pagina",
             "tem_mais".
+
+        Erros:
+            422 se um campo ou operador de `filtros` não for aceite.
         """
         params: dict[str, Any] = {}
         if nome is not None:
             params["name"] = nome
         if nif is not None:
-            params["tax_id"] = nif
+            # Sem operador, a API procura o NIF por "contém".
+            params["filter[tax_id][eq]"] = nif
         if ativo is not None:
             params["active"] = ativo
+        if pesquisa is not None:
+            params["search"] = pesquisa
+        acrescentar_filtros(params, filtros)
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -184,6 +202,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_moradas_prospect(
         id_prospect: int,
+        filtros: dict[str, dict[str, Any]] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -194,6 +213,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_prospect: ID interno do prospect (campo "id" de
                 `procurar_prospects`).
+            filtros: {campo: {operador: valor}}, com os campos e operadores
+                de `listar_moradas_cliente` (sem tax_id), ex. `{"city":
+                {"eq": "Porto"}}`.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -203,10 +225,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "por_pagina", "tem_mais".
         """
         params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        acrescentar_filtros(params, filtros)
+        params.update(parametros_pagina(limit, page))
 
         response = await client.get(
             f"/entities/prospects/{id_prospect}/addresses", params=params
@@ -341,7 +361,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_contactos_prospect(id_prospect: int) -> dict[str, Any]:
+    async def listar_contactos_prospect(
+        id_prospect: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os meios de contacto (telefones, emails) registados na
         ficha de um prospect (`GET /entities/prospects/{id}/contacts`).
         Não são as pessoas de contacto do domínio Contactos: para essas,
@@ -350,17 +374,33 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_prospect: ID interno do prospect (campo "id" de
                 `procurar_prospects`).
+            limit: máximo de resultados por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
             "contactos": lista de {"id", "contact_type" (ex. "email",
             "mobile"), "contact" (o valor), "preferential"}, no formato
-            de `listar_contactos_colaborador`.
+            de `listar_contactos_colaborador`; "pagina", "por_pagina",
+            "tem_mais".
         """
-        response = await client.get(f"/entities/prospects/{id_prospect}/contacts")
-        return {"contactos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/prospects/{id_prospect}/contacts",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "contactos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_campos_extra_prospect(id_prospect: int) -> dict[str, Any]:
+    async def listar_campos_extra_prospect(
+        id_prospect: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os campos extra (personalizados) definidos para
         prospects, com o valor preenchido neste prospect (`GET
         /entities/prospects/{id}/extra-fields`).
@@ -368,12 +408,24 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_prospect: ID interno do prospect (campo "id" de
                 `procurar_prospects`).
+            limit: máximo de campos por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
-            "campos": lista no formato de `listar_campos_extra_cliente`.
+            "campos": lista no formato de `listar_campos_extra_cliente`;
+            "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/entities/prospects/{id_prospect}/extra-fields")
-        return {"campos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/prospects/{id_prospect}/extra-fields",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "campos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     async def eliminar_prospect(id_prospect: int, confirm: bool = False) -> dict[str, Any]:
         """Elimina PERMANENTEMENTE um prospect (lead) (`DELETE

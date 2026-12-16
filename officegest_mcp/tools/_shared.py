@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import datetime
+import itertools
+import json
 import re
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from .. import audit
@@ -210,15 +213,37 @@ def simular_escrita(
 
 
 async def _resolver_numero(
-    client: OfficegestClient, numero: int | str, endpoint: str, rotulo: str, exemplo: str
+    client: OfficegestClient,
+    numero: int | str,
+    endpoint: str,
+    rotulo: str,
+    exemplo: str,
+    pesquisa: str = "document_number",
 ) -> int:
     if isinstance(numero, int):
         return numero
     texto = numero.strip()
     if texto.isdigit():
         return int(texto)
-    response = await client.get(endpoint, params={"document_number": texto, "limit": 2})
-    encontrados = response.get("data", []) if isinstance(response, dict) else []
+    procurado = " ".join(texto.split()).upper()
+    encontrados: list[Any] = []
+    # A pesquisa pode devolver também números que contêm o procurado (ex.
+    # "OSV 1/70" para "OSV 1/7"): fica só a correspondência exata.
+    params: dict[str, Any] = {pesquisa: texto, "limit": 250}
+    for _ in range(_MAX_PAGINAS_RESOLVER):
+        response = await client.get(endpoint, params=params)
+        dados = response.get("data", []) if isinstance(response, dict) else []
+        encontrados += [
+            d for d in dados
+            if isinstance(d, dict)
+            and " ".join(str(d.get("document_number", "")).split()).upper() == procurado
+        ]
+        # Estas listas paginam por cursor (`meta.next`).
+        meta = response.get("meta", {}) if isinstance(response, dict) else {}
+        seguinte = meta.get("next") if isinstance(meta, dict) else None
+        if not seguinte:
+            break
+        params = {pesquisa: texto, "limit": 250, "cursor": seguinte}
     if not encontrados:
         raise OfficegestNotFoundError(
             status_code=404,
@@ -233,13 +258,17 @@ async def _resolver_numero(
     return int(encontrados[0]["number"])
 
 
+_MAX_PAGINAS_RESOLVER = 5
+
+
 async def resolver_numero_os(client: OfficegestClient, numero: int | str) -> int:
     """Aceita o número interno de uma Ordem de Serviço (ex. 100007) ou o
     número legível (`document_number`, ex. "OSV 1/7") e devolve o
-    interno — o filtro `document_number` da API é de correspondência
-    exata."""
+    interno. A API não filtra as OS por `document_number`: pesquisa por
+    texto e fica com a correspondência exata."""
     return await _resolver_numero(
-        client, numero, "/workshop/service-orders", "Ordem de Serviço", "OSV 1/7"
+        client, numero, "/workshop/service-orders", "Ordem de Serviço", "OSV 1/7",
+        pesquisa="search",
     )
 
 
@@ -282,3 +311,161 @@ def ordenacao_por_vencimento(
         mais_atrasadas_primeiro = (sentido or "desc") == "desc"
         return "due_date", "ASC" if mais_atrasadas_primeiro else "DESC"
     return ordenar_por, None if sentido is None else sentido.upper()
+
+
+# Campos de linha que, com valor 0, não mudam o documento: servem para
+# distinguir linhas repetidas (ver `distinguir_linhas_repetidas`).
+CHAVES_NEUTRAS_LINHA = ("discount", "discount2")
+
+
+def _valor_solto(valor: Any) -> Any:
+    """Forma de comparar valores como a API: 1, 1.0 e "1" contam como iguais."""
+    if isinstance(valor, bool) or valor is None:
+        return valor
+    try:
+        return format(Decimal(str(valor).strip().replace(",", ".")).normalize(), "f")
+    except (InvalidOperation, ValueError):
+        return str(valor)
+
+
+def _identidade_linha(linha: dict[str, Any]) -> str:
+    return json.dumps(
+        {k: _valor_solto(v) if not isinstance(v, (list, dict)) else v for k, v in linha.items()},
+        sort_keys=True,
+        default=str,
+    )
+
+
+def distinguir_linhas_repetidas(
+    linhas: list[dict[str, Any]],
+    chaves_neutras: tuple[str, ...] = CHAVES_NEUTRAS_LINHA,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Mantém as linhas repetidas de um documento, pela mesma ordem.
+
+    A API descarta em silêncio as linhas iguais a outra do mesmo pedido
+    (comparação solta: 1 e "1" são iguais), mas não as que têm um campo a
+    mais. Cada repetição segue com uma chave neutra a 0 explícita (por
+    omissão `discount`, `discount2` ou as duas), que não muda o documento.
+    Quando já não há forma de a distinguir (sem chaves neutras livres),
+    junta-se à primeira, com a quantidade somada; se a soma der uma linha
+    igual a outra, junta-se também a essa.
+
+    Devolve as linhas e um aviso para a resposta (vazio se não houve
+    repetições)."""
+    resultado: list[dict[str, Any] | None] = []
+    enviadas: dict[str, int] = {}
+    distinguidas = juntas = 0
+    for original in linhas:
+        linha = dict(original)
+        chave = _identidade_linha(linha)
+        if chave not in enviadas:
+            enviadas[chave] = len(resultado)
+            resultado.append(linha)
+            continue
+        livres = [k for k in chaves_neutras if k not in linha]
+        variantes = [
+            dict.fromkeys(combinacao, 0)
+            for tamanho in range(1, len(livres) + 1)
+            for combinacao in itertools.combinations(livres, tamanho)
+        ]
+        for variante in variantes:
+            candidata = {**linha, **variante}
+            chave_candidata = _identidade_linha(candidata)
+            if chave_candidata not in enviadas:
+                enviadas[chave_candidata] = len(resultado)
+                resultado.append(candidata)
+                distinguidas += 1
+                break
+        else:
+            indice = enviadas[chave]
+            alvo = resultado[indice]
+            assert alvo is not None
+            if linha.get("quantity") is None or alvo.get("quantity") is None:
+                # Sem quantidade não há o que somar; a API recusa-a com 422.
+                resultado.append(linha)
+                continue
+            del enviadas[chave]
+            _somar_quantidade(alvo, linha)
+            juntas += 1
+            # A soma pode dar uma linha igual a outra já enviada: junta-as
+            # também, até não haver iguais.
+            nova = _identidade_linha(alvo)
+            while nova in enviadas:
+                outro_indice = enviadas.pop(nova)
+                outro = resultado[outro_indice]
+                assert outro is not None
+                _somar_quantidade(outro, alvo)
+                resultado[indice] = None
+                alvo, indice = outro, outro_indice
+                nova = _identidade_linha(alvo)
+            enviadas[nova] = indice
+    finais = [linha for linha in resultado if linha is not None]
+    if not (distinguidas or juntas):
+        return finais, {}
+    partes = []
+    if distinguidas:
+        partes.append(
+            f"{distinguidas} linha(s) igual(is) a outra seguiram com desconto 0 "
+            "explícito, para a API não as descartar (o documento não muda)"
+        )
+    if juntas:
+        partes.append(
+            f"{juntas} linha(s) igual(is) a outra foram juntas a ela, com a "
+            "quantidade somada, por não haver forma de as manter separadas"
+        )
+    return finais, {"linhas_repetidas": "; ".join(partes) + "."}
+
+
+def _somar_quantidade(alvo: dict[str, Any], linha: dict[str, Any]) -> None:
+    soma = Decimal(str(alvo["quantity"])) + Decimal(str(linha["quantity"]))
+    alvo["quantity"] = int(soma) if soma == soma.to_integral_value() else float(soma)
+
+
+def aviso_linhas_criadas(enviadas: int, criadas: Any) -> dict[str, Any]:
+    """Aviso quando a API criou menos linhas do que as enviadas."""
+    if isinstance(criadas, list) and len(criadas) < enviadas:
+        return {
+            "aviso_linhas": (
+                f"Foram enviadas {enviadas} linhas e a API criou {len(criadas)}: "
+                "confirma o documento antes de o usar."
+            )
+        }
+    return {}
+
+
+def acrescentar_filtros(
+    params: dict[str, Any],
+    filtros: dict[str, dict[str, Any]] | None,
+    prefixo: str = "filter",
+) -> None:
+    """Acrescenta a `params` os filtros {campo: {operador: valor}} como
+    `prefixo[campo][operador]=valor`: listas viram valores separados por
+    vírgulas e booleanos 0/1. Recusa filtros mal formados e filtros que
+    repetem um parâmetro já definido pelos argumentos da tool."""
+    for campo, operadores in (filtros or {}).items():
+        if not isinstance(operadores, dict) or not operadores:
+            raise ValueError(
+                f"O filtro '{campo}' tem de ser {{operador: valor}}, ex. "
+                '{"ct": "Silva"}.'
+            )
+        for operador, valor in operadores.items():
+            if isinstance(valor, bool):
+                valor = int(valor)
+            elif isinstance(valor, (list, tuple)):
+                valor = ",".join(str(v) for v in valor)
+            chave = f"{prefixo}[{campo}][{operador}]"
+            if chave in params:
+                raise ValueError(
+                    f"O filtro {chave} repete um argumento da tool; indica-o só uma vez."
+                )
+            params[chave] = valor
+
+
+def parametros_pagina(limit: int | None, page: int | None) -> dict[str, Any]:
+    """Parâmetros `limit`/`page` indicados, para as listas paginadas."""
+    params: dict[str, Any] = {}
+    if limit is not None:
+        params["limit"] = limit
+    if page is not None:
+        params["page"] = page
+    return params

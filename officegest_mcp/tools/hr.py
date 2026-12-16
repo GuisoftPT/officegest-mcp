@@ -202,30 +202,50 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return (response or {}).get("data", {})
 
     async def eliminar_ausencia(
-        id_colaborador: int,
-        data: str,
-        id_tipo: int,
+        id_colaborador: int | None = None,
+        data: str | None = None,
+        id_tipo: int | None = None,
         confirm: bool = False,
+        id_ausencia: int | None = None,
     ) -> dict[str, Any]:
         """Apaga uma ausência de um colaborador (`DELETE /hr/absences`), indicada
-        pelo dia e pelo tipo. Por omissão (`confirm=False`) só simula e mostra a
-        ausência desse dia e desse tipo.
+        pelo colaborador, dia e tipo, ou pelo ID devolvido por `criar_ausencia`.
+        Por omissão (`confirm=False`) só simula e mostra a ausência desse dia e
+        desse tipo.
 
         Args:
-            id_colaborador: ID interno do colaborador.
-            data: dia da ausência, "AAAA-MM-DD".
-            id_tipo: ID do tipo da ausência (o "type"."id" em `listar_ausencias`).
+            id_colaborador: ID interno do colaborador; obrigatório sem
+                `id_ausencia`.
+            data: dia da ausência, "AAAA-MM-DD"; obrigatório sem `id_ausencia`.
+            id_tipo: ID do tipo da ausência (o "type"."id" em
+                `listar_ausencias`); obrigatório sem `id_ausencia`.
             confirm: `False` (omissão) só simula; `True` apaga.
+            id_ausencia: ID da ausência ("id" devolvido por `criar_ausencia`),
+                em vez de colaborador, dia e tipo.
 
         Returns:
             Simulação: "simulacao", "aviso", "pedido" e "registo_atual" (as
-            ausências desse dia com esse tipo). Com `confirm=True`:
-            {"eliminado": True}.
+            ausências desse dia com esse tipo; sem ele com `id_ausencia`). Com
+            `confirm=True`: {"eliminado": True}.
 
         Erros:
             404 se não houver essa ausência. 409 se já não se puder apagar (ex.
-            mês de salários fechado).
+            mês de salários fechado). `ValueError` sem `id_ausencia` nem os três
+            campos colaborador, dia e tipo.
         """
+        if id_ausencia is not None:
+            return await executar_eliminacao(
+                client,
+                acao="eliminar_ausencia",
+                endpoint="/hr/absences",
+                descricao=f"apagar a ausência {id_ausencia}",
+                confirm=confirm,
+                corpo={"id": id_ausencia},
+            )
+        if id_colaborador is None or data is None or id_tipo is None:
+            raise ValueError(
+                "Indica `id_ausencia` ou então `id_colaborador`, `data` e `id_tipo`."
+            )
         validar_data_iso(data, "data")
         registo_atual = None
         if not confirm:

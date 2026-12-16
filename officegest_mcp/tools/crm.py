@@ -26,6 +26,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         inicio: str | None = None,
         fim: str | None = None,
         pesquisa: str | None = None,
+        id_colaborador: int | None = None,
+        id_departamento: int | None = None,
+        so_com_oportunidade: bool = False,
+        reagendada_de: int | None = None,
     ) -> dict[str, Any]:
         """Lista as marcações da agenda CRM (agenda geral) num intervalo de
         datas ou por pesquisa de texto (`GET /crm/appointments`).
@@ -33,21 +37,33 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Para as próximas marcações sem indicar intervalo, usa
         `listar_proximas_marcacoes`; para marcações de oficina (viatura/
         OS), `listar_marcacoes_oficina`. Exige `inicio`+`fim` ou
-        `pesquisa`. Não pagina nem aceita limite: devolve tudo o que cair
-        no intervalo (podem ser centenas), por isso usa intervalos curtos.
+        `pesquisa`. Sem pesquisa, não pagina nem aceita limite: devolve
+        tudo o que cair no intervalo (podem ser centenas), por isso usa
+        intervalos curtos. Com pesquisa, devolve as mais relevantes até um
+        máximo ("pesquisa_truncada" diz se ficaram de fora).
 
         Args:
             inicio: data de início do intervalo, "AAAA-MM-DD";
                 obrigatória com `fim` se não usares `pesquisa`.
             fim: data de fim do intervalo, "AAAA-MM-DD"; obrigatória com
                 `inicio` se não usares `pesquisa`.
-            pesquisa: texto livre a procurar, em alternativa a
-                `inicio`/`fim`.
+            pesquisa: texto a procurar no assunto e no nome do cliente
+                (mínimo 2 caracteres); dispensa `inicio`/`fim`, ou
+                combina-se com eles.
+            id_colaborador: só as marcações deste colaborador (ID de
+                `procurar_colaboradores`).
+            id_departamento: só as dos colaboradores deste departamento
+                (ver `listar_tabela_apoio(tabela="departamentos")`).
+            so_com_oportunidade: True só as ligadas a uma oportunidade de
+                negócio.
+            reagendada_de: só as reagendadas a partir da marcação com
+                este ID.
 
         Returns:
             "marcacoes": lista de {"id" (usa em `obter_marcacao`/
             `atualizar_marcacao`), "title", "start", "end", "confirmed",
-            "completed", "no_show", "employee_id", "entities"}.
+            "completed", "no_show", "rescheduled_from", "employee_id",
+            "entities"}; "pesquisa_truncada" (só com pesquisa).
 
         Erros:
             422 se não indicares `inicio`+`fim` nem `pesquisa`.
@@ -59,9 +75,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["end"] = fim
         if pesquisa is not None:
             params["search"] = pesquisa
+        if id_colaborador is not None:
+            params["employee_id"] = id_colaborador
+        if id_departamento is not None:
+            params["department_id"] = id_departamento
+        if so_com_oportunidade:
+            params["has_business_opportunity"] = 1
+        if reagendada_de is not None:
+            params["rescheduled_from"] = reagendada_de
 
         response = await client.get("/crm/appointments", params=params)
-        return {"marcacoes": response.get("data", [])}
+        meta = response.get("meta") or {}
+        return {
+            "marcacoes": response.get("data", []),
+            "pesquisa_truncada": meta.get("truncated"),
+        }
 
     @mcp.tool()
     async def obter_marcacao(id_marcacao: int) -> dict[str, Any]:
@@ -238,7 +266,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_categoria: código da categoria ("id" de
                 `listar_categorias_marcacao`).
-            extra: campos a alterar, com nomes da API: "name", "color".
+            extra: campos a alterar, com nomes da API: "name", "color"
+                (só "#RRGGBB", ex. "#FF0000"; os formatos "#AARRGGBB" e
+                "clWhite" das categorias existentes são recusados aqui).
 
         Returns:
             A categoria com o estado atualizado.
@@ -297,14 +327,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "fa fa-users", "fa fa-envelope-o", "fa fa-phone", "fa
                 fa-tasks".
             ativo: se o tipo fica ativo; omissão True.
-            cor: cor opcional em texto livre, ex. "blue", "purple".
+            cor: cor opcional: "dark", "red", "green", "pink", "orange",
+                "blue", "purple" ou "brown".
 
         Returns:
             O tipo criado, com os campos de `listar_tipos_tarefa`.
 
         Erros:
-            422 se faltar um campo ou o ícone não for aceite ("O icon
-            selecionado é inválido").
+            422 se faltar um campo, o ícone não for aceite ("O icon
+            selecionado é inválido") ou a cor não for uma das da lista.
         """
         dados: dict[str, Any] = {
             "id": id_tipo,
@@ -334,7 +365,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_tipo: código do tipo ("id" de `listar_tipos_tarefa`).
             extra: campos a alterar, com nomes da API: "name", "icon",
-                "active", "color".
+                "active", "color" (cores de `criar_tipo_tarefa`). Sem
+                "name", a tool repete o nome atual, que a API exige.
 
         Returns:
             O tipo de tarefa com o estado atualizado.
@@ -342,7 +374,19 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Erros:
             Erro "não existe" se não houver tipo com esse código.
         """
-        response = await client.patch(f"/crm/support/task-types/{id_tipo}", json=extra)
+        dados = dict(extra)
+        if "name" not in dados:
+            try:
+                atual = (await client.get(f"/crm/support/task-types/{id_tipo}")).get("data")
+            except OfficegestNotFoundError:
+                atual = None
+            if not isinstance(atual, dict):
+                raise ValueError(
+                    f"Não existe nenhum tipo de tarefa com o código '{id_tipo}' no "
+                    "Officegest (ver listar_tipos_tarefa)."
+                )
+            dados["name"] = atual.get("name")
+        response = await client.patch(f"/crm/support/task-types/{id_tipo}", json=dados)
         dados = response.get("data")
         if not isinstance(dados, dict):
             raise ValueError(
@@ -370,12 +414,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_proximas_marcacoes(
         inicio: str | None = None,
+        fim: str | None = None,
         id_colaborador: int | None = None,
         concluidas: bool | None = None,
+        por_data: bool = False,
         limit: int | None = None,
     ) -> dict[str, Any]:
         """Lista as próximas marcações CRM ainda não concluídas a partir de
-        uma data (omissão: hoje), sem data de fim, por ID descendente
+        uma data (omissão: hoje), por ID descendente ou por data de início
         (`GET /crm/appointments/upcoming`).
 
         Ao contrário de `listar_marcacoes`, não exige intervalo de datas.
@@ -386,15 +432,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             inicio: data a partir da qual listar, "AAAA-MM-DD";
                 omissão: hoje.
+            fim: último dia de início a incluir, "AAAA-MM-DD"; omissão:
+                sem limite.
             id_colaborador: marcações deste colaborador (ID de
                 `procurar_colaboradores`); exige o privilégio
                 `crm:marcacoes:view:all`.
             concluidas: filtra pelo estado de conclusão (True
                 concluídas, False por concluir).
-            limit: máximo de resultados.
+            por_data: True ordena por data de início ascendente (as mais
+                próximas primeiro) antes de aplicar `limit`; omissão: por
+                ID descendente (as criadas mais recentemente).
+            limit: máximo de resultados (omissão 15, máximo 200).
 
         Returns:
-            Objeto com "marcacoes": lista de {"id", "title", "start",
+            "total" (marcações que cumprem os filtros, antes do limite) e
+            "marcacoes": lista de {"id", "title", "start",
             "end", "confirmed", "completed", "no_show",
             "rescheduled_from", "employee_id", "priority", "location",
             "event_type", "vehicle_ref", "category", "entities"}.
@@ -402,14 +454,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         params: dict[str, Any] = {}
         if inicio is not None:
             params["start"] = inicio
+        if fim is not None:
+            params["end"] = fim
         if id_colaborador is not None:
             params["employee_id"] = id_colaborador
         if concluidas is not None:
             params["is_done"] = int(concluidas)
+        if por_data:
+            params["sort"] = "start"
         if limit is not None:
             params["limit"] = limit
         response = await client.get("/crm/appointments/upcoming", params=params)
-        return {"marcacoes": response.get("data", [])}
+        return {
+            "total": (response.get("meta") or {}).get("total"),
+            "marcacoes": response.get("data", []),
+        }
 
     @mcp.tool()
     async def relatorio_oportunidades_negocio(

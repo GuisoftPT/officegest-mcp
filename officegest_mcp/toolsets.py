@@ -40,7 +40,7 @@ SEMPRE_ATIVOS = frozenset({"tabelas"})
 GRUPOS_POR_OMISSAO = frozenset({"clientes", "vendas", "tabelas"})
 
 DESCRICOES: dict[str, str] = {
-    "clientes": "Clientes: pesquisa, ficha, moradas, saldo, dívidas, preços e histórico.",
+    "clientes": "Clientes: pesquisa, ficha, moradas, contactos, saldo, dívidas, preços e histórico.",
     "entidades": "Fornecedores, colaboradores, prospects, comerciais e contactos.",
     "stock": "Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.",
     "compras": "Documentos e rascunhos de compra; relatórios de compras e do que devemos.",
@@ -71,6 +71,7 @@ DESCRICOES: dict[str, str] = {
 # e escolhe o grupo certo sem ter de ativar vários "às cegas".
 CONTEUDO: dict[str, str] = {
     "clientes": "procurar cliente por NIF/nome, listar clientes com filtros, ficha, moradas, "
+    "contactos (telefones, emails, principal), "
     "saldo, dívidas e dias de atraso, conta corrente, preços especiais, vendas mensais e "
     "artigos mais comprados de um cliente, campos extra",
     "entidades": "fornecedores (procurar, ficha, criar, eliminar), colaboradores e "

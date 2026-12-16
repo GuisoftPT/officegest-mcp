@@ -46,6 +46,50 @@ def _validar_data_hora_marcacao(valor: str, nome_campo: str) -> None:
         ) from None
 
 
+def _filtros_monitor(
+    numero_os: int | None, data_inicio: str | None, data_fim: str | None
+) -> dict[str, Any]:
+    """Filtros comuns aos dois monitores: número interno da OS e intervalo
+    de datas da OS."""
+    params: dict[str, Any] = {}
+    if numero_os is not None:
+        params["num"] = numero_os
+    if data_inicio is not None:
+        validar_data_iso(data_inicio, "data_inicio")
+        params["filter[date][gte]"] = data_inicio
+    if data_fim is not None:
+        validar_data_iso(data_fim, "data_fim")
+        params["filter[date][lte]"] = data_fim
+    return params
+
+
+def _paginacao(response: Any) -> dict[str, Any]:
+    meta = response.get("meta", {}) if isinstance(response, dict) else {}
+    return {
+        "pagina": meta.get("current_page"),
+        "por_pagina": meta.get("per_page"),
+        "tem_mais": meta.get("has_more"),
+    }
+
+
+def _sem_nulos(**valores: Any) -> dict[str, Any]:
+    return {k: v for k, v in valores.items() if v is not None}
+
+
+def _lista(response: Any) -> Any:
+    """`data` de uma listagem; `[]` numa resposta sem corpo (204)."""
+    return response.get("data", []) if isinstance(response, dict) else []
+
+
+# Listas de um só registo (OS, processo) e catálogos curtos: a API pagina a
+# 50 por omissão, por isso pede-se o máximo de uma vez.
+_TUDO = {"limit": 250}
+
+
+# Campos que fazem a API notificar o cliente ao criar uma marcação.
+_CHAVES_NOTIFICACAO_MARCACAO = ("notify_send_email", "notify_email", "notify_send_sms", "notify_sms")
+
+
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_monitor_oficina(
@@ -55,6 +99,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         aguarda_pecas: bool | None = None,
         id_departamento: int | None = None,
         prioridade: int | None = None,
+        numero_os: int | None = None,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
         ordenar: str | None = None,
         limit: int | None = None,
         page: int | None = None,
@@ -83,9 +130,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_departamento: só OS deste departamento (ver
                 `listar_tabela_apoio(tabela="departamentos")`).
             prioridade: só OS com esta prioridade (número).
+            numero_os: só a OS com este número interno (ex. 100007).
+            data_inicio: data mínima da OS, "AAAA-MM-DD".
+            data_fim: data máxima da OS, "AAAA-MM-DD".
             ordenar: campo de ordenação; prefixo "-" para descendente (ex.
                 "-date" = mais recente primeiro).
-            limit: máximo de resultados por página (omissão da API: 15; máximo
+            limit: máximo de resultados por página (omissão da API: 50; máximo
                 250 — valores maiores são reduzidos a 250, ver "por_pagina").
             page: número da página, a partir de 1.
 
@@ -109,6 +159,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["department"] = id_departamento
         if prioridade is not None:
             params["priority"] = prioridade
+        params.update(_filtros_monitor(numero_os, data_inicio, data_fim))
         if ordenar is not None:
             params["sort"] = ordenar
         if limit is not None:
@@ -164,6 +215,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         data_inicio: str | None = None,
         data_fim: str | None = None,
         pesquisa: str | None = None,
+        id_vendedor: int | None = None,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> dict[str, Any]:
@@ -183,7 +235,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 por tenant: obtém-nos em `listar_estados_configurados_ordem_servico`.
             ordenar: campo de ordenação; prefixo "-" para descendente (ex. "-date").
             numero_documento: número legível tal como aparece na aplicação (campo
-                "document_number", ex. "OSV 1/7"); correspondência exata.
+                "document_number", ex. "OSV 1/7"); correspondência exata. Não
+                combina com `pesquisa`.
             aguarda_pecas: `True` só OS a aguardar peças; `False` só as que não
                 aguardam.
             aguarda_autorizacao: `True` só OS a aguardar autorização do cliente;
@@ -197,6 +250,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             data_fim: data máxima da OS, "AAAA-MM-DD".
             pesquisa: texto procurado no número, matrícula, nome do cliente e
                 nome de entrega.
+            id_vendedor: só as OS deste vendedor/comercial ("id" de
+                `procurar_comerciais`).
             limit: máximo de resultados por página.
             cursor: valor de "cursor_seguinte" (ou "cursor_anterior") de uma
                 chamada anterior; omite na primeira página.
@@ -234,15 +289,35 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["date_to"] = data_fim
         if pesquisa is not None:
             params["search"] = pesquisa
+        if id_vendedor is not None:
+            params["seller_id"] = id_vendedor
         if limit is not None:
             params["limit"] = limit
         if cursor is not None:
             params["cursor"] = cursor
+        if numero_documento is not None:
+            # A API ignora "document_number" nesta rota: procura-se o texto e
+            # fica só a correspondência exata. Por número, a OS pedida vem
+            # antes de "OSV 1/70", "OSV 1/700", ...
+            if pesquisa is not None:
+                raise ValueError("Usa numero_documento ou pesquisa, não os dois.")
+            del params["document_number"]
+            params["search"] = numero_documento
+            params.setdefault("sort", "number")
+            params.setdefault("limit", 250)
 
         response = await client.get("/workshop/service-orders", params=params)
         meta = response.get("meta", {})
+        ordens = response.get("data", [])
+        if numero_documento is not None:
+            alvo = " ".join(numero_documento.split()).upper()
+            ordens = [
+                o for o in ordens
+                if isinstance(o, dict)
+                and " ".join(str(o.get("document_number") or "").split()).upper() == alvo
+            ]
         return {
-            "ordens_servico": response.get("data", []),
+            "ordens_servico": ordens,
             "cursor_seguinte": meta.get("next"),
             "cursor_anterior": meta.get("previous"),
             "tem_mais": meta.get("has_more"),
@@ -874,7 +949,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             404 se não existir OS com esse número.
         """
         numero = await resolver_numero_os(client, numero)
-        response = await client.get(f"/workshop/service-orders/{numero}/checklists")
+        response = await client.get(f"/workshop/service-orders/{numero}/checklists", params=_TUDO)
         return {"checklists": response.get("data", [])}
 
     @mcp.tool()
@@ -899,7 +974,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             404 se não existir OS com esse número.
         """
         numero = await resolver_numero_os(client, numero)
-        response = await client.get(f"/workshop/service-orders/{numero}/times")
+        response = await client.get(f"/workshop/service-orders/{numero}/times", params=_TUDO)
         return {"tempos": response.get("data", [])}
 
     @mcp.tool()
@@ -976,6 +1051,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         data_rececao: str | None = None,
         data_entrega_prevista: str | None = None,
         extra: dict[str, Any] | None = None,
+        confirm: bool = False,
     ) -> dict[str, Any]:
         """Cria uma marcação na agenda da oficina, com ou sem viatura associada
         (`POST /workshop/appointments`). Se a viatura pode ainda não estar
@@ -1004,9 +1080,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 (campo "delivery_date"); diferente de `fim`.
             extra: outros campos da marcação com os nomes da API. Não uses
                 "plate" (é ignorado): a viatura associa-se só por `matricula`.
+                Com "notify_send_email"/"notify_send_sms" o cliente recebe um
+                email/SMS: aí a tool só simula sem `confirm=True`.
+            confirm: só conta quando a marcação notifica o cliente; `False`
+                (omissão) simula, `True` cria e envia.
 
         Returns:
             A marcação criada (mesmo formato de `obter_marcacao_oficina`).
+            Com notificação e sem `confirm`: "simulacao", "aviso", "pedido".
 
         Erros:
             `ValueError` se `matricula` for vazia ou não existir, ou se
@@ -1042,6 +1123,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         if data_entrega_prevista is not None:
             dados["delivery_date"] = data_entrega_prevista
         mesclar_extra(dados, extra)
+        if not confirm and any(dados.get(chave) for chave in _CHAVES_NOTIFICACAO_MARCACAO):
+            return simular_escrita(
+                f"criar a marcação '{assunto}' e notificar o cliente por email/SMS",
+                "POST", "/workshop/appointments", dados,
+            )
 
         response = await client.post("/workshop/appointments", json=dados)
         return response.get("data", {})
@@ -1673,30 +1759,55 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_historico_artigos_viatura(matricula: str) -> dict[str, Any]:
-        """Histórico de peças e mão-de-obra já faturadas a uma viatura, com
-        documento, data e km (`GET /workshop/vehicles/{matricula}/articles`).
-        Não inclui o que está em OS ainda abertas: para isso usa
-        `listar_artigos_aplicados_viatura`. Para notas da viatura, usa
+    async def listar_historico_artigos_viatura(
+        matricula: str,
+        faturado: bool | None = None,
+        id_cliente: int | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
+        """Histórico de peças e mão-de-obra de uma viatura, com documento, data
+        e km (`GET /workshop/vehicles/{matricula}/articles`): primeiro as
+        linhas de documentos de venda, depois as linhas extra de OS não
+        anuladas ("operation_type" "OS"). Com as linhas completas das OS
+        abertas, usa `listar_artigos_aplicados_viatura`. Para notas da viatura, usa
         `listar_notas_viatura`; para avisos de
         manutenção futuros, `listar_avisos_manutencao`; para alertas de
         inspeção/óleo/pneus por cliente, `obter_alertas_cliente`.
 
         Args:
             matricula: matrícula da viatura; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente).
+            faturado: True só linhas de documentos que movimentam a conta do
+                cliente (faturas, vendas a dinheiro); False só as restantes
+                (linhas de OS e documentos sem efeito na conta).
+            id_cliente: só linhas deste cliente (ID interno, ver `procurar_clientes`).
+            limit: máximo por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             "historico": lista de {"article_id", "description",
-            "document_number", "date", "quantity", "total", "family_name",
-            "km_counter" (km da viatura nessa data), "customer_id"}.
+            "document_number", "operation_type", "date", "quantity", "total",
+            "family_name", "km_counter" (km da viatura nessa data),
+            "customer_id", "account_update" ("T" faturado)}. "pagina",
+            "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/workshop/vehicles/{matricula}/articles")
-        return {"historico": response.get("data", [])}
+        response = await client.get(
+            f"/workshop/vehicles/{matricula}/articles",
+            params=_sem_nulos(
+                account_update=None if faturado is None else "TF"[not faturado],
+                customer_id=id_cliente,
+                limit=limit,
+                page=page,
+            ),
+        )
+        return {"historico": _lista(response), **_paginacao(response)}
 
     @mcp.tool()
     async def listar_intervencoes(
         pesquisa: str | None = None,
         ativa: bool | None = None,
+        numero_os: int | str | None = None,
+        id_departamento: int | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -1709,7 +1820,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             pesquisa: texto contido na descrição, sem distinguir maiúsculas (ex.
                 "revis" encontra "Revisão geral" e "Revisão A + B").
             ativa: True só intervenções ativas, False só inativas.
-            limit: máximo de resultados por página (omissão 15, máximo 250).
+            numero_os: só as intervenções desta Ordem de Serviço, com nome e
+                tempo do catálogo: número interno (ex. 100007) ou legível
+                ("OSV 1/7").
+            id_departamento: só as deste departamento (ver
+                `listar_tabela_apoio(tabela="departamentos")`).
+            limit: máximo de resultados por página (omissão 50, máximo 250).
             page: número da página, a partir de 1.
 
         Returns:
@@ -1722,6 +1838,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["filter[description][ct]"] = pesquisa
         if ativa is not None:
             params["is_active"] = 1 if ativa else 0
+        if numero_os is not None:
+            params["service_order"] = await resolver_numero_os(client, numero_os)
+        if id_departamento is not None:
+            params["department_id"] = id_departamento
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -1746,7 +1866,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "sugestoes": mesmo formato de "intervencoes" em
             `listar_intervencoes`.
         """
-        response = await client.get("/workshop/interventions/suggestions")
+        response = await client.get("/workshop/interventions/suggestions", params=_TUDO)
         return {"sugestoes": response.get("data", [])}
 
     @mcp.tool()
@@ -1781,12 +1901,17 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "Orçamentado"), "is_closing_status", "is_active", "total"
             (processos nesse estado)}.
         """
-        response = await client.get("/workshop/processes/statuses")
+        response = await client.get("/workshop/processes/statuses", params=_TUDO)
         return {"estados": response.get("data", [])}
 
     @mcp.tool()
     async def listar_processos(
         matricula: str | None = None,
+        id_estado: int | None = None,
+        id_cliente: int | None = None,
+        fechado: bool | None = None,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -1797,6 +1922,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             matricula: matrícula da viatura; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente).
+            id_estado: só processos neste estado ("id" de `listar_estados_processo`).
+            id_cliente: só processos deste cliente (ID interno, ver `procurar_clientes`).
+            fechado: True só processos em estado de fecho, False só os abertos.
+            data_inicio: criados nesta data ou depois, "AAAA-MM-DD".
+            data_fim: criados nesta data ou antes, "AAAA-MM-DD".
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -1809,6 +1939,16 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         params: dict[str, Any] = {}
         if matricula is not None:
             params["plate"] = matricula
+        if id_estado is not None:
+            params["status_id"] = id_estado
+        if id_cliente is not None:
+            params["customer_id"] = id_cliente
+        if fechado is not None:
+            params["is_closing_status"] = int(fechado)
+        for nome, valor, operador in (("data_inicio", data_inicio, "gte"), ("data_fim", data_fim, "lte")):
+            if valor is not None:
+                validar_data_iso(valor, nome)
+                params[f"filter[created_at][{operador}]"] = valor
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -1840,56 +1980,107 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_marcas_viatura() -> dict[str, Any]:
+    async def listar_marcas_viatura(
+        pesquisa: str | None = None,
+        ativa: bool | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Marcas de viatura configuradas (ex. "VW", "OPEL")
         (`GET /workshop/brands`). Para criar ou alterar, usa
         `criar_marca_viatura` / `atualizar_marca_viatura`.
 
+        Args:
+            pesquisa: texto contido no nome (ex. "peu").
+            ativa: True só marcas ativas, False só inativas.
+            limit: máximo por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
         Returns:
             "marcas": lista de {"id" (usa em `listar_modelos_viatura`,
-            `procurar_viaturas`, `criar_modelo_viatura`), "name"}.
+            `procurar_viaturas`, `criar_modelo_viatura`), "name"}. "pagina",
+            "por_pagina", "tem_mais".
         """
-        response = await client.get("/workshop/brands")
-        return {"marcas": response.get("data", [])}
+        response = await client.get(
+            "/workshop/brands",
+            params=_sem_nulos(
+                search=pesquisa,
+                is_active=None if ativa is None else int(ativa),
+                limit=limit,
+                page=page,
+            ),
+        )
+        return {"marcas": _lista(response), **_paginacao(response)}
 
     @mcp.tool()
-    async def listar_modelos_viatura(id_marca: int | None = None) -> dict[str, Any]:
+    async def listar_modelos_viatura(
+        id_marca: int | None = None,
+        pesquisa: str | None = None,
+        ativo: bool | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Modelos de viatura configurados, opcionalmente de uma só marca
         (`GET /workshop/models`).
 
         Args:
             id_marca: ID da marca (campo "id" de `listar_marcas_viatura`); omite
                 para todos os modelos.
+            pesquisa: texto contido no nome (ex. "golf").
+            ativo: True só modelos ativos, False só inativos.
+            limit: máximo por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             "modelos": lista de {"id" (usa em `listar_versoes_viatura`), "name",
-            "brand_id", "active"}.
+            "brand_id", "active"}. "pagina", "por_pagina", "tem_mais".
         """
-        params: dict[str, Any] = {}
-        if id_marca is not None:
-            params["brand_id"] = id_marca
-
-        response = await client.get("/workshop/models", params=params)
-        return {"modelos": response.get("data", [])}
+        response = await client.get(
+            "/workshop/models",
+            params=_sem_nulos(
+                brand_id=id_marca,
+                search=pesquisa,
+                active=None if ativo is None else int(ativo),
+                limit=limit,
+                page=page,
+            ),
+        )
+        return {"modelos": _lista(response), **_paginacao(response)}
 
     @mcp.tool()
-    async def listar_versoes_viatura(id_modelo: int | None = None) -> dict[str, Any]:
+    async def listar_versoes_viatura(
+        id_modelo: int | None = None,
+        pesquisa: str | None = None,
+        ativa: bool | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Versões/motorizações de viatura configuradas (ex. "1.6 TDI"),
         opcionalmente de um só modelo (`GET /workshop/versions`).
 
         Args:
             id_modelo: ID do modelo (campo "id" de `listar_modelos_viatura`);
                 omite para todas as versões.
+            pesquisa: texto contido no nome, VIN ou motor (ex. "tdi").
+            ativa: True só versões ativas, False só inativas.
+            limit: máximo por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             "versoes": lista de {"id", "name", "model_id", "active"}.
+            "pagina", "por_pagina", "tem_mais".
         """
-        params: dict[str, Any] = {}
-        if id_modelo is not None:
-            params["model_id"] = id_modelo
-
-        response = await client.get("/workshop/versions", params=params)
-        return {"versoes": response.get("data", [])}
+        response = await client.get(
+            "/workshop/versions",
+            params=_sem_nulos(
+                model_id=id_modelo,
+                search=pesquisa,
+                active=None if ativa is None else int(ativa),
+                limit=limit,
+                page=page,
+            ),
+        )
+        return {"versoes": _lista(response), **_paginacao(response)}
 
     @mcp.tool()
     async def listar_combustiveis() -> dict[str, Any]:
@@ -1900,8 +2091,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "combustiveis": lista de {"id" (valor de "fuel_id" nas viaturas),
             "name"}.
         """
-        response = await client.get("/workshop/fuels")
-        return {"combustiveis": response.get("data", [])}
+        response = await client.get("/workshop/fuels", params=_TUDO)
+        return {"combustiveis": _lista(response)}
 
     @mcp.tool()
     async def listar_checklists_oficina(
@@ -2510,27 +2701,54 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
     @mcp.tool()
     async def listar_agenda_oficina(
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        matricula: str | None = None,
+        id_cliente: int | None = None,
+        numero_os: int | None = None,
+        concluida: bool | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
-        """Agenda da oficina (`GET /workshop/schedules`): eventos com data e hora
-        separadas e, quando existe, ligação à Ordem de Serviço ("os_num"). A
-        API não filtra por data nem pesquisa — só pagina; filtra do teu lado.
-        Para próximas marcações, usa `listar_proximas_marcacoes_oficina`; para
+        """Agenda da oficina (`GET /workshop/schedules`): eventos de clientes
+        com data e hora separadas e, quando existe, a Ordem de Serviço ligada.
+        Sem `data_inicio`, a API só devolve eventos a partir de ontem. Para
+        próximas marcações, usa `listar_proximas_marcacoes_oficina`; para
         entradas/saídas de viaturas num intervalo,
         `listar_rececoes_entregas_oficina`.
 
         Args:
+            data_inicio: eventos que começam nesta data ou depois, "AAAA-MM-DD".
+            data_fim: eventos que acabam nesta data ou antes, "AAAA-MM-DD".
+            matricula: só esta viatura; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente).
+            id_cliente: só eventos deste cliente (ID interno, ver `procurar_clientes`).
+            numero_os: só eventos ligados a esta OS (número interno, ex. 100007).
+            concluida: True só eventos realizados, False só por realizar.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
         Returns:
             "agenda": lista de {"id", "subject", "plate", "start_date",
             "end_date", "start_time", "end_time", "customer_id", "priority",
-            "is_accomplished", "os_num" (número interno da OS, quando ligado)}.
-            "pagina", "por_pagina", "tem_mais".
+            "is_accomplished" ("T"/"F"), "service_order" ({"number",
+            "document_number"}, ou null)}. "pagina", "por_pagina", "tem_mais".
         """
         params: dict[str, Any] = {}
+        for nome, valor in (("data_inicio", data_inicio), ("data_fim", data_fim)):
+            if valor is not None:
+                validar_data_iso(valor, nome)
+        params.update(
+            _sem_nulos(
+                **{
+                    "filter[start_date]": data_inicio,
+                    "filter[end_date]": data_fim,
+                    "filter[plate]": matricula,
+                    "filter[customer_id]": id_cliente,
+                    "filter[service_order]": numero_os,
+                    "filter[is_accomplished]": None if concluida is None else "TF"[not concluida],
+                }
+            )
+        )
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -2594,6 +2812,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_monitor_ordens_servico(
         estado: str | None = None,
+        matricula: str | None = None,
+        id_cliente: int | None = None,
+        aguarda_pecas: bool | None = None,
+        prioridade: int | None = None,
+        numero_os: int | None = None,
+        numero_documento: str | None = None,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -2607,6 +2833,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             estado: código de estado da OS (campo "status"). Os códigos variam
                 por tenant: obtém-nos em `listar_estados_configurados_ordem_servico`.
+            matricula: só esta viatura; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente).
+            id_cliente: só as OS deste cliente (ID interno, ver `procurar_clientes`).
+            aguarda_pecas: `True` só OS a aguardar peças; `False` só as outras.
+            prioridade: só OS com esta prioridade (número).
+            numero_os: só a OS com este número interno (ex. 100007).
+            numero_documento: só a OS com este número legível (ex. "OSV 1/7").
+            data_inicio: data mínima da OS, "AAAA-MM-DD".
+            data_fim: data máxima da OS, "AAAA-MM-DD".
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -2617,13 +2851,17 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "estimated_completion_date", "badge_color", "interventions",
             "mechanics", "budgets". "pagina", "por_pagina", "tem_mais".
         """
-        params: dict[str, Any] = {}
-        if estado is not None:
-            params["status"] = estado
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        params: dict[str, Any] = _sem_nulos(
+            status=estado,
+            vehicle_plate=matricula,
+            customer_id=id_cliente,
+            awaiting_parts=None if aguarda_pecas is None else int(aguarda_pecas),
+            priority=prioridade,
+            document_number=numero_documento,
+            limit=limit,
+            page=page,
+        )
+        params.update(_filtros_monitor(numero_os, data_inicio, data_fim))
 
         response = await client.get("/workshop/monitor/service-orders", params=params)
         meta = response.get("meta", {})
@@ -2774,8 +3012,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
     @mcp.tool()
     async def obter_resumo_financeiro_ordem_servico(numero: int | str) -> dict[str, Any]:
-        """Total agregado dos documentos financeiros de uma Ordem de Serviço (OS)
-        (`GET /workshop/service-orders/{numero}/flow-docs`). Só tem valor
+        """Soma dos totais dos documentos financeiros não anulados de uma Ordem
+        de Serviço (OS) (`GET /workshop/service-orders/{numero}/flow-docs`),
+        um por fatura/documento ligado. Só tem valor
         depois de a OS ser faturada; antes disso devolve "total": None (não é
         erro). Para as linhas e preços da OS, usa `obter_ordem_servico`.
 
@@ -2784,19 +3023,19 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 aparece na aplicação (ex. "OSV 1/7"), convertido automaticamente.
 
         Returns:
-            {"total": valor agregado, ou None sem documentos financeiros}.
+            {"total": soma dos totais, ou None sem documentos financeiros;
+            "documentos": quantos documentos entraram na soma}.
 
         Erros:
             404 se não existir OS com esse número.
         """
         numero = await resolver_numero_os(client, numero)
-        response = await client.get(f"/workshop/service-orders/{numero}/flow-docs")
-        if not response:
-            return {"total": None}
-        dados = response.get("data") or []
-        if not dados:
-            return {"total": None}
-        return {"total": dados[0].get("total")}
+        response = await client.get(f"/workshop/service-orders/{numero}/flow-docs", params=_TUDO)
+        dados = [d for d in _lista(response) if isinstance(d, dict)]
+        totais = [d["total"] for d in dados if isinstance(d.get("total"), (int, float))]
+        if not totais:
+            return {"total": None, "documentos": len(dados)}
+        return {"total": round(sum(totais), 2), "documentos": len(dados)}
 
     @mcp.tool()
     async def listar_imagens_ordem_servico(numero: int | str) -> dict[str, Any]:
@@ -2816,7 +3055,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             404 se não existir OS com esse número.
         """
         numero = await resolver_numero_os(client, numero)
-        response = await client.get(f"/workshop/service-orders/{numero}/images")
+        response = await client.get(f"/workshop/service-orders/{numero}/images", params=_TUDO)
         if not response:
             return {"imagens": []}
         return {"imagens": response.get("data", [])}
@@ -2835,15 +3074,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Returns:
             "intervencoes": lista de {"line_number" (usa como `sequencia` em
-            `concluir_intervencao_ordem_servico`), "id" (igual ao número
-            interno da OS em todas as linhas; não identifica a intervenção),
-            "estimated_time"}.
+            `concluir_intervencao_ordem_servico`), "service_order" ({"number",
+            "document_number"}), "estimated_time"}. Para o nome de cada
+            intervenção, `listar_intervencoes(numero_os=...)`.
 
         Erros:
             404 se não existir OS com esse número.
         """
         numero = await resolver_numero_os(client, numero)
-        response = await client.get(f"/workshop/service-orders/{numero}/interventions")
+        response = await client.get(f"/workshop/service-orders/{numero}/interventions", params=_TUDO)
         return {"intervencoes": response.get("data", [])}
 
     @mcp.tool()
@@ -2935,7 +3174,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Erros:
             404 se não existir processo com esse ID.
         """
-        response = await client.get(f"/workshop/processes/{id_processo}/attachments")
+        response = await client.get(f"/workshop/processes/{id_processo}/attachments", params=_TUDO)
         return {"anexos": response.get("data", [])}
 
     @mcp.tool()
@@ -2953,7 +3192,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Erros:
             404 se não existir processo com esse ID.
         """
-        response = await client.get(f"/workshop/processes/{id_processo}/images")
+        response = await client.get(f"/workshop/processes/{id_processo}/images", params=_TUDO)
         return {"imagens": response.get("data", [])}
 
     async def _enviar_ficheiro_processo(
@@ -3449,7 +3688,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         # Cada OS aberta custa um GET: o máximo protege o limite de pedidos por minuto.
         maximo = max(1, min(maximo_os_abertas, _MAXIMO_OS_ABERTAS_DETALHADAS))
         excluidos = [e.strip() for e in (excluir_estados or _ESTADOS_OS_FECHADAS) if e.strip()]
-        faturados = (await client.get(f"/workshop/vehicles/{matricula}/articles")).get("data", [])
+        faturados = _lista(
+            await client.get(
+                f"/workshop/vehicles/{matricula}/articles",
+                params={"account_update": "T", **_TUDO},
+            )
+        )
         lista = await client.get(
             "/workshop/service-orders",
             params={

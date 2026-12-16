@@ -72,8 +72,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_cliente: ID interno do cliente (ver `procurar_clientes`).
             id_fornecedor: ID interno do fornecedor (ver
                 `procurar_fornecedores`).
-            referencia: código do artigo, exato ou parcial.
-            matricula: matrícula da viatura, exata ou parcial.
+            referencia: código do artigo ou parte dele (pesquisa "contém").
+            matricula: matrícula da viatura ou parte dela (pesquisa
+                "contém").
             id_motivo: ID do motivo de devolução (campo "reason_id").
             origem: canal de criação, "user" (no Officegest) ou "api".
             data_registo_inicio: data de registo mínima, "AAAA-MM-DD".
@@ -107,8 +108,6 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             status_id=id_estado,
             customer_id=id_cliente,
             supplier_id=id_fornecedor,
-            reference=referencia,
-            plate=matricula,
             reason_id=id_motivo,
             origin=origem,
             order=ordenar_por,
@@ -116,6 +115,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             limit=limit,
             page=page,
         )
+        if referencia is not None:
+            params["filter[reference][like]"] = referencia
+        if matricula is not None:
+            params["filter[plate][like]"] = matricula
         if data_registo_inicio is not None:
             params["filter[created_at][gte]"] = data_registo_inicio
         if data_registo_fim is not None:

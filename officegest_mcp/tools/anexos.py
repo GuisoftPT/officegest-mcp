@@ -12,12 +12,25 @@ from ..client import OfficegestClient
 from ._shared import simular_escrita
 
 
+def _sem_link_se_privado(anexo: Any) -> Any:
+    """Os anexos privados seguem sem o link de download."""
+    if isinstance(anexo, dict) and anexo.get("is_public") in (False, 0, "0", "F"):
+        return {k: v for k, v in anexo.items() if k != "url"}
+    return anexo
+
+
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_anexos(
         id_entidade: int | None = None,
         tipo_entidade: str | None = None,
         id_artigo: str | None = None,
+        tipo_documento: str | None = None,
+        numero_documento: int | None = None,
+        matricula: str | None = None,
+        id_categoria: int | None = None,
+        id_anexo: int | None = None,
+        incluir_privados: bool | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -32,9 +45,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 (ex. campo "id" de `procurar_clientes`); indica também
                 `tipo_entidade`.
             tipo_entidade: tipo da entidade de `id_entidade`: "C" =
-                Cliente (valor garantido); outros tipos podem existir.
+                cliente, "F" = fornecedor.
             id_artigo: só anexos ligados a este artigo (campo "id" de
                 `procurar_artigos`/`obter_artigo`).
+            tipo_documento: só anexos ligados a documentos deste tipo (ex.
+                "FAF"); com `numero_documento`, os de um documento.
+            numero_documento: número interno do documento (ex.
+                "numero_documento" de `criar_documento_compra`).
+            matricula: só anexos ligados a esta viatura.
+            id_categoria: só anexos desta categoria.
+            id_anexo: só o anexo com este ID.
+            incluir_privados: True inclui os anexos privados; sem ele, a
+                API só devolve os públicos.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -42,8 +64,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "anexos": lista de {"id" (ID interno do anexo, para
             `atualizar_anexo`), "description", "show_name" (nome do
             ficheiro), "file_type", "entity_id", "entity_type",
-            "article_id", "category_id", "is_public", "url" (link para
-            descarregar)}. "pagina", "por_pagina", "tem_mais".
+            "document_type", "document_number", "plate", "article_id",
+            "category_id", "is_public", "url" (link para descarregar; só
+            nos anexos públicos)}. "pagina", "por_pagina", "tem_mais".
         """
         params: dict[str, Any] = {}
         if id_entidade is not None:
@@ -52,6 +75,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["entity_type"] = tipo_entidade
         if id_artigo is not None:
             params["article_id"] = id_artigo
+        if tipo_documento is not None:
+            params["document_type"] = tipo_documento
+        if numero_documento is not None:
+            params["document_number"] = numero_documento
+        if matricula is not None:
+            params["plate"] = matricula
+        if id_categoria is not None:
+            params["category_id"] = id_categoria
+        if id_anexo is not None:
+            params["id"] = id_anexo
+        if incluir_privados is not None:
+            params["include_private"] = 1 if incluir_privados else 0
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -60,7 +95,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         response = await client.get("/attachments", params=params)
         meta = response.get("meta", {})
         return {
-            "anexos": response.get("data", []),
+            "anexos": [_sem_link_se_privado(a) for a in response.get("data", [])],
             "pagina": meta.get("current_page"),
             "por_pagina": meta.get("per_page"),
             "tem_mais": meta.get("has_more"),
@@ -76,12 +111,16 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         tipo_entidade: str | None = None,
         id_artigo: str | None = None,
         id_categoria: int | None = None,
+        tipo_documento: str | None = None,
+        numero_documento: int | None = None,
+        matricula: str | None = None,
         publico: bool | None = None,
         confirm: bool = False,
     ) -> dict[str, Any]:
         """Faz upload de um ficheiro como anexo geral do Officegest,
-        opcionalmente ligado a uma entidade (ex. cliente) ou a um artigo
-        (`POST /attachments`). Para anexar a um processo de oficina,
+        opcionalmente ligado a uma entidade (ex. cliente ou fornecedor), a
+        um documento (ex. uma fatura de fornecedor), a uma viatura ou a um
+        artigo (`POST /attachments`). Para anexar a um processo de oficina,
         usa `criar_anexo_processo`.
 
         O envio é multipart: passa o conteúdo em base64 e a tool faz a
@@ -109,14 +148,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 (ex. campo "id" de `procurar_clientes`). Indica sempre
                 também `tipo_entidade`.
             tipo_entidade: tipo da entidade de `id_entidade`: "C" =
-                Cliente (valor garantido).
+                cliente, "F" = fornecedor.
             id_artigo: ID do artigo a que o anexo fica ligado (campo "id"
                 de `procurar_artigos`).
             id_categoria: ID da categoria do anexo (campo "id" de
                 `listar_categorias_anexo`).
+            tipo_documento: tipo do documento a que o anexo fica ligado
+                (ex. "FAF"); indica também `numero_documento`.
+            numero_documento: número interno do documento (ex.
+                "numero_documento" de `criar_documento_compra`).
+            matricula: matrícula da viatura a que o anexo fica ligado.
             publico: True público, False privado (campo "is_public"); a
-                tool converte para o formato da API. Omitido, fica o
-                valor por omissão do Officegest (normalmente público).
+                tool converte para o formato da API. Omitido, fica
+                público. Para confirmar um anexo privado depois do envio,
+                usa `listar_anexos` com `incluir_privados=True` e o
+                documento.
             confirm: `False` (omissão) só simula; `True` envia o ficheiro.
 
         Returns:
@@ -147,6 +193,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             data["article_id"] = id_artigo
         if id_categoria is not None:
             data["category_id"] = id_categoria
+        if tipo_documento is not None:
+            data["document_type"] = tipo_documento
+        if numero_documento is not None:
+            data["document_number"] = numero_documento
+        if matricula is not None:
+            data["plate"] = matricula
         if publico is not None:
             data["is_public"] = "1" if publico else "0"
 
@@ -163,7 +215,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             )
         files = {"file": (nome_ficheiro, conteudo, tipo)}
         response = await client.post("/attachments", data=data, files=files)
-        return (response or {}).get("data", {})
+        return _sem_link_se_privado((response or {}).get("data", {}))
 
     @mcp.tool()
     async def atualizar_anexo(
@@ -172,10 +224,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_categoria: int | None = None,
         id_entidade: int | None = None,
         tipo_entidade: str | None = None,
+        tipo_documento: str | None = None,
+        numero_documento: int | None = None,
+        matricula: str | None = None,
         publico: bool | None = None,
     ) -> dict[str, Any]:
         """Altera os metadados de um anexo geral — descrição, categoria,
-        entidade ligada, público/privado (`PATCH /attachments/{id}`); só
+        entidade, documento ou viatura ligados, público/privado (`PATCH
+        /attachments/{id}`); só
         os campos indicados mudam. Não substitui o ficheiro. Para ver o
         estado atual, usa `listar_anexos` (não há leitura de um anexo
         isolado).
@@ -189,7 +245,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "id" de `procurar_clientes`); indica também
                 `tipo_entidade`.
             tipo_entidade: tipo da entidade de `id_entidade` ("C" =
-                Cliente).
+                cliente, "F" = fornecedor).
+            tipo_documento: tipo do documento ligado (ex. "FAF").
+            numero_documento: número interno do documento ligado.
+            matricula: matrícula da viatura ligada.
             publico: True público, False privado (campo "is_public").
 
         Returns:
@@ -204,28 +263,53 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             dados["entity_id"] = id_entidade
         if tipo_entidade is not None:
             dados["entity_type"] = tipo_entidade
+        if tipo_documento is not None:
+            dados["document_type"] = tipo_documento
+        if numero_documento is not None:
+            dados["document_number"] = numero_documento
+        if matricula is not None:
+            dados["plate"] = matricula
         if publico is not None:
             dados["is_public"] = publico
 
         response = await client.patch(f"/attachments/{id_anexo}", json=dados)
-        return (response or {}).get("data", {})
+        return _sem_link_se_privado((response or {}).get("data", {}))
 
     @mcp.tool()
-    async def listar_categorias_anexo() -> dict[str, Any]:
+    async def listar_categorias_anexo(
+        incluir_privadas: bool | None = None,
+        ativas: bool | None = None,
+        com_contagem: bool | None = None,
+    ) -> dict[str, Any]:
         """Lista as categorias de anexo configuradas (`GET
         /attachments/categories`), para classificar anexos em
         `criar_anexo`/`atualizar_anexo`. Consulta-a antes de criar uma
         categoria nova, para não duplicar.
 
+        Args:
+            incluir_privadas: True inclui as categorias privadas; sem ele, a
+                API só devolve as públicas.
+            ativas: True só as ativas; False só as inativas.
+            com_contagem: True acrescenta "attachments_count" (número de
+                anexos de cada categoria).
+
         Returns:
             Objeto com "categorias": lista de {"id" (usa isto em
-            criar_anexo/atualizar_anexo), "name", "is_active"}.
+            criar_anexo/atualizar_anexo), "name", "is_active",
+            "attachments_count" (com `com_contagem`)}.
         """
-        response = await client.get("/attachments/categories")
+        params: dict[str, Any] = {}
+        if incluir_privadas is not None:
+            params["include_private"] = 1 if incluir_privadas else 0
+        if ativas is not None:
+            params["is_active"] = 1 if ativas else 0
+        if com_contagem is not None:
+            params["get_counts"] = 1 if com_contagem else 0
+        response = await client.get("/attachments/categories", params=params)
         return {"categorias": response.get("data", [])}
 
     @mcp.tool()
-    async def criar_categoria_anexo(nome: str) -> dict[str, Any]:
+    async def criar_categoria_anexo(nome: str, ativa: bool | None = None) -> dict[str, Any]:
         """Cria uma categoria de anexo (`POST /attachments/categories`).
         A API não impede nomes repetidos: verifica primeiro em
         `listar_categorias_anexo` se já existe. Para renomear, usa
@@ -233,27 +317,39 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             nome: nome da categoria (único campo obrigatório).
+            ativa: False cria-a inativa; omitido, fica ativa.
 
         Returns:
             A categoria criada: {"id", "name", "is_active"}.
         """
-        response = await client.post("/attachments/categories", json={"name": nome})
+        dados: dict[str, Any] = {"name": nome}
+        if ativa is not None:
+            dados["is_active"] = ativa
+        response = await client.post("/attachments/categories", json=dados)
         return (response or {}).get("data", {})
 
     @mcp.tool()
-    async def atualizar_categoria_anexo(id_categoria: int, nome: str) -> dict[str, Any]:
-        """Renomeia uma categoria de anexo (`PATCH
-        /attachments/categories/{id}`).
+    async def atualizar_categoria_anexo(
+        id_categoria: int, nome: str | None = None, ativa: bool | None = None
+    ) -> dict[str, Any]:
+        """Renomeia, ativa ou desativa uma categoria de anexo (`PATCH
+        /attachments/categories/{id}`); só os campos indicados mudam.
 
         Args:
             id_categoria: ID interno da categoria (campo "id" de
                 `listar_categorias_anexo`).
             nome: novo nome da categoria.
+            ativa: True ativa, False desativa a categoria.
 
         Returns:
             A categoria atualizada: {"id", "name", "is_active"}.
         """
-        response = await client.patch(
-            f"/attachments/categories/{id_categoria}", json={"name": nome}
-        )
+        dados: dict[str, Any] = {}
+        if nome is not None:
+            dados["name"] = nome
+        if ativa is not None:
+            dados["is_active"] = ativa
+        if not dados:
+            raise ValueError("Indica pelo menos `nome` ou `ativa`.")
+        response = await client.patch(f"/attachments/categories/{id_categoria}", json=dados)
         return (response or {}).get("data", {})

@@ -65,7 +65,6 @@ def _filtros_processos(
     id_setor: int | None,
     tipo_processo: int | None,
     checklist_teste: bool | None,
-    eliminados: bool | None,
     criado_desde: str | None,
     criado_ate: str | None,
     atualizado_desde: str | None,
@@ -84,8 +83,6 @@ def _filtros_processos(
         params["filter[type][eq]"] = tipo_processo
     if checklist_teste is not None:
         params["filter[test_checklist][eq]"] = "1" if checklist_teste else "0"
-    if eliminados is not None:
-        params["filter[is_deleted][eq]"] = "1" if eliminados else "0"
     for nome, valor, chave in (
         ("criado_desde", criado_desde, "filter[created_at][gte]"),
         ("criado_ate", criado_ate, "filter[created_at][lte]"),
@@ -123,7 +120,6 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_setor: int | None = None,
         tipo_processo: int | None = None,
         checklist_teste: bool | None = None,
-        eliminados: bool | None = None,
         criado_desde: str | None = None,
         criado_ate: str | None = None,
         atualizado_desde: str | None = None,
@@ -133,7 +129,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         page: int | None = None,
     ) -> dict[str, Any]:
         """Lista processos de abate/desmantelamento de viaturas do EcoAuto, com
-        filtros (`GET /ecoauto/processes`). Para só o número de processos, usa
+        filtros (`GET /ecoauto/processes`); os processos eliminados nunca
+        aparecem. Para só o número de processos, usa
         `obter_total_processos_ecoauto`; para um processo pelo código de barras
         impresso, `obter_processo_ecoauto`. Exige o módulo EcoAuto (sem ele a
         API dá 403).
@@ -150,7 +147,6 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             tipo_processo: código numérico do tipo de processo ("type").
             checklist_teste: True só processos com a checklist de teste aprovada;
                 False só os restantes.
-            eliminados: True só processos eliminados; False só os não eliminados.
             criado_desde: data de criação mínima, "AAAA-MM-DD".
             criado_ate: data de criação máxima, "AAAA-MM-DD".
             atualizado_desde: última alteração a partir de, "AAAA-MM-DD"; serve
@@ -163,9 +159,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Returns:
             "processos": lista de {"id", "process_code", "plate", "status",
-            "type", "barcode", "sector_id", "test_checklist", "is_deleted",
-            "created_at", "updated_at", "vehicle", "sector"}; "pagina",
-            "por_pagina", "tem_mais".
+            "type", "barcode", "sector_id", "test_checklist", "created_at",
+            "updated_at", "vehicle", "sector"}; "pagina", "por_pagina",
+            "tem_mais".
 
         Erros:
             `ValueError` se uma data não for "AAAA-MM-DD". 403 sem o módulo
@@ -173,7 +169,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """
         params = _filtros_processos(
             matricula, codigo_processo, estado, id_setor, tipo_processo,
-            checklist_teste, eliminados, criado_desde, criado_ate,
+            checklist_teste, criado_desde, criado_ate,
             atualizado_desde, atualizado_ate,
         )
         if ordenar is not None:
@@ -227,7 +223,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """
         params = _filtros_processos(
             matricula, codigo_processo, estado, id_setor, tipo_processo,
-            checklist_teste, None, criado_desde, criado_ate,
+            checklist_teste, criado_desde, criado_ate,
             atualizado_desde, atualizado_ate,
         )
         response = await client.get("/ecoauto/processes/count", params=params)

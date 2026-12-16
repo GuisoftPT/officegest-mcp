@@ -75,7 +75,8 @@ class OfficegestClient:
     Authorization, repete os pedidos de leitura em erros de rede/5xx com
     backoff exponencial (as escritas só se repetem quando a ligação nem
     chegou a abrir, para não duplicar documentos), respeita `Retry-After`
-    nos `429`, e traduz respostas de erro em exceções tipadas com contexto
+    nos `429` (com `retry_writes=False`, as escritas recusadas com `401` ou
+    `429` não se repetem), e traduz respostas de erro em exceções tipadas com contexto
     suficiente para a tool gerar uma mensagem útil ao agente.
     """
 
@@ -188,6 +189,16 @@ class OfficegestClient:
 
             if response.status_code == 401 and not _retried_after_401:
                 await self._auth.refresh(stale_token=token)
+                if not (repetivel or self._config.retry_writes):
+                    raise OfficegestAPIError(
+                        status_code=401,
+                        message=(
+                            f"401 em {method} {path}: a sessão expirou e foi renovada, mas o "
+                            "pedido não se repetiu (OFFICEGEST_RETRY_WRITES=false). A API "
+                            "recusa-o antes de gravar: repete-o se for para fazer."
+                        ),
+                        endpoint=path,
+                    )
                 return await self.request(
                     method,
                     path,
@@ -205,7 +216,11 @@ class OfficegestClient:
                 continue
 
             if response.status_code == 429:
-                if attempt == MAX_RETRIES or _quota_mensal_esgotada(_corpo_json(response)):
+                if (
+                    attempt == MAX_RETRIES
+                    or _quota_mensal_esgotada(_corpo_json(response))
+                    or not (repetivel or self._config.retry_writes)
+                ):
                     _raise_for_response(response, path)
                 espera = _parse_retry_after(response.headers.get("Retry-After"))
                 if espera is None:

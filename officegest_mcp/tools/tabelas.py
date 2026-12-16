@@ -12,39 +12,67 @@ from ..client import OfficegestClient
 from ._shared import mesclar_extra, nao_encontrado, simular_escrita
 from ..errors import OfficegestNotFoundError
 
+# Campos opcionais que a API aceita ao criar ou alterar uma série; os
+# restantes são descartados sem erro, por isso recusam-se antes do pedido.
+_CAMPOS_SERIE = frozenset({"type", "impression_format", "final_customer_id", "limit_date"})
+
+
+def _validar_campos_serie(extra: dict[str, Any] | None, aceites: frozenset[str]) -> None:
+    desconhecidos = sorted(set(extra or {}) - aceites)
+    if desconhecidos:
+        raise ValueError(
+            f"Campos não aceites numa série de documentos: {desconhecidos}. "
+            f"Usa só: {sorted(aceites)}."
+        )
+
 
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_series_documento(
-        ativa: bool | None = None,
+        pesquisa: str | None = None,
+        numero_serie: int | None = None,
+        tipo_serie: str | None = None,
+        ano: int | None = None,
+        id_cliente: int | None = None,
+        acessiveis: bool | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
-        """Lista as séries de documentos, ex. séries anuais de faturação
-        (`GET /tables/document-series`). É a única forma de ler uma série:
-        não há leitura por número.
+        """Lista as séries de documentos ativas, ex. séries anuais de
+        faturação (`GET /tables/document-series`). É a única forma de ler
+        uma série: não há leitura por número. As séries inativas e as
+        internas nunca vêm na lista.
 
         Args:
-            ativa: True para séries ativas, False para inativas. Não é
-                garantido que a API aplique este filtro: verifica sempre
-                "is_active" de cada série na resposta.
-            limit: máximo de resultados por página.
+            pesquisa: texto a procurar (parcial) na descrição ("name").
+            numero_serie: só a série com este número ("id").
+            tipo_serie: código do tipo ("series_type"), ex. "N" (normal).
+            ano: só as séries deste ano ("year").
+            id_cliente: só as séries do cliente final indicado (ID de
+                `procurar_clientes`).
+            acessiveis: True só as séries que o utilizador autenticado
+                pode usar (as que lhe foram atribuídas e a sua série).
+            limit: máximo de resultados por página (omissão 50).
             page: número da página, a partir de 1.
 
         Returns:
             "series": lista de {"id" (número da série), "name",
-            "series_type", "series_format", "end_date", "is_active"};
-            "pagina", "por_pagina", "tem_mais".
+            "series_type", "series_format", "customer_id", "end_date",
+            "year", "is_active"}; "pagina", "por_pagina", "tem_mais".
         """
-        params: dict[str, Any] = {}
-        if ativa is not None:
-            params["is_active"] = ativa
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
-
-        response = await client.get("/tables/document-series", params=params)
+        params: dict[str, Any] = {
+            "search": pesquisa,
+            "id": numero_serie,
+            "series_type": tipo_serie,
+            "year": ano,
+            "customer_id": id_cliente,
+            "accessible_only": None if acessiveis is None else int(acessiveis),
+            "limit": limit,
+            "page": page,
+        }
+        response = await client.get(
+            "/tables/document-series", params={k: v for k, v in params.items() if v is not None}
+        )
         meta = response.get("meta", {})
         return {
             "series": response.get("data", []),
@@ -59,8 +87,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         descricao: str,
         extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Cria uma série de documentos (`POST /tables/document-series`).
-        Para alterar ou desativar uma série existente, usa
+        """Cria uma série de documentos, já ativa (`POST
+        /tables/document-series`). Para alterar uma série existente, usa
         `atualizar_serie_documento`.
 
         O número escolhido passa a ser o "id" da série e a descrição
@@ -72,15 +100,20 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 escolhido por ti (não é automático); torna-se o "id".
                 Valores <= 0 são rejeitados antes de chamar a API.
             descricao: descrição da série; aparece como "name".
-            extra: campos opcionais com os nomes da API: "series_type"
-                (omissão "N"), "series_format", "end_date".
+            extra: campos opcionais com os nomes da API: "type" ("N"
+                normal, omissão, ou "A"), "impression_format" (formato
+                de impressão; volta como "series_format"),
+                "final_customer_id" (ID do cliente final), "limit_date"
+                (data limite "AAAA-MM-DD"; volta como "end_date"). Outros
+                nomes são recusados.
 
         Returns:
             A série criada, com os campos de `listar_series_documento`.
 
         Erros:
-            422 se faltar um campo obrigatório ou já existir uma série
-            com esse número.
+            `ValueError` se `extra` tiver um campo que a API não aceita.
+            422 se faltar um campo obrigatório, já existir uma série com
+            esse número ou o formato de impressão colidir com outra série.
         """
         if numero_serie <= 0:
             raise ValueError(
@@ -88,6 +121,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "a API aceita negativos/zero sem validar, o que não serve "
                 "para numerar documentos fiscais."
             )
+        _validar_campos_serie(extra, _CAMPOS_SERIE)
 
         dados: dict[str, Any] = {"serie": numero_serie, "description": descricao}
         mesclar_extra(dados, extra)
@@ -100,8 +134,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         numero_serie: int,
         extra: dict[str, Any],
     ) -> dict[str, Any]:
-        """Altera parcialmente uma série de documentos existente, incluindo
-        ativá-la ou desativá-la (`PATCH /tables/document-series/{id}`).
+        """Altera parcialmente uma série de documentos existente (`PATCH
+        /tables/document-series/{id}`). A API não deixa ativar nem
+        desativar séries.
 
         Só os campos indicados mudam. Não há leitura de uma série
         isolada: para conferir o resultado usa `listar_series_documento`.
@@ -109,16 +144,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             numero_serie: número da série ("id" de
                 `listar_series_documento`).
-            extra: campos a alterar, com os nomes da API:
-                "description", "series_type", "series_format",
-                "end_date", "is_active".
+            extra: campos a alterar, com os nomes da API: "description",
+                "type" ("N" ou "A"), "impression_format",
+                "final_customer_id", "limit_date" ("AAAA-MM-DD"). Outros
+                nomes são recusados.
 
         Returns:
             A série com o estado atualizado.
 
         Erros:
-            404 se não existir série com esse número.
+            `ValueError` se `extra` vier vazio ou tiver um campo que a API
+            não aceita. 404 se não existir série com esse número.
         """
+        if not extra:
+            raise ValueError("`extra` não pode vir vazio: indica os campos a alterar.")
+        _validar_campos_serie(extra, _CAMPOS_SERIE | {"description"})
         try:
             response = await client.patch(
                 f"/tables/document-series/{numero_serie}", json=extra
@@ -137,6 +177,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def listar_motivos_documento(
         para_anulacao: bool | None = None,
         para_nota_credito: bool | None = None,
+        pesquisa: str | None = None,
+        ativo: bool | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -155,11 +197,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             para_nota_credito: True só motivos de Nota de Crédito
                 (`is_credit_note`); False só os restantes; omite para não
                 filtrar.
+            pesquisa: texto a procurar (parcial) no motivo ("reason").
+            ativo: True só motivos ativos; False só inativos.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
         Returns:
-            "motivos": lista de {"id" (usa como `motivo_id`), "reason",
+            "motivos":lista de {"id" (usa como `motivo_id`), "reason",
             "is_credit_note", "is_cancellation", "is_active"}; "pagina",
             "por_pagina", "tem_mais".
         """
@@ -168,6 +212,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["is_cancellation"] = para_anulacao
         if para_nota_credito is not None:
             params["is_credit_note"] = para_nota_credito
+        if pesquisa is not None:
+            params["search"] = pesquisa
+        if ativo is not None:
+            params["is_active"] = int(ativo)
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -221,6 +269,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_configuracao_tipos_documento(
         abreviatura: str | None = None,
+        pesquisa: str | None = None,
         e_compra: bool | None = None,
         e_recibo: bool | None = None,
         tipo_saft: str | None = None,
@@ -237,6 +286,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             abreviatura: filtra pela abreviatura (ex. "FT").
+            pesquisa: texto a procurar (parcial) no nome do tipo.
             e_compra: True só tipos de compra; False só de venda.
             e_recibo: True só tipos de recibo; False só os restantes.
             tipo_saft: filtra pelo tipo SAF-T (ex. "FT", "FR").
@@ -254,6 +304,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "tipos",
             {
                 "abbreviation": abreviatura,
+                "search": pesquisa,
                 "is_purchase": None if e_compra is None else int(e_compra),
                 "is_receipt": None if e_recibo is None else int(e_recibo),
                 "saft_type": tipo_saft,
@@ -267,6 +318,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_banco: str | None = None,
         ativa: bool | None = None,
         conta_caixa: bool | None = None,
+        conta_multibanco: bool | None = None,
+        conta_transferencia: bool | None = None,
+        id_moeda: str | None = None,
+        pesquisa: str | None = None,
+        limit: int | None = None,
+        page: int | None = None,
     ) -> dict[str, Any]:
         """Lista as contas bancárias da própria empresa, com banco, moeda,
         tipo e saldo de abertura (`GET /tables/bank-accounts`).
@@ -280,12 +337,22 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             ativa: True só contas ativas; False só inativas.
             conta_caixa: True só contas de caixa (numerário); False só
                 as restantes.
+            conta_multibanco: True só contas de terminal Multibanco/TPA;
+                False só as restantes.
+            conta_transferencia: True só contas de transferência; False
+                só as restantes.
+            id_moeda: só contas nesta moeda (ex. "EUR").
+            pesquisa: texto a procurar (parcial) no código da conta ou do
+                banco.
+            limit: máximo de resultados por página (omissão 50).
+            page: número da página, a partir de 1.
 
         Returns:
             "contas": lista de {"id", "description", "bank_id",
             "currency_id", "account_type", "is_cash_account",
-            "is_active", "opening_balance" (texto, ex. "0.00")};
-            "pagina", "por_pagina", "tem_mais" quando a API pagina.
+            "is_atm_account", "is_transfer_account", "is_active",
+            "opening_balance" (texto, ex. "0.00")}; "pagina", "por_pagina",
+            "tem_mais".
         """
         return await _listagem(
             "/tables/bank-accounts",
@@ -294,6 +361,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "bank_id": id_banco,
                 "is_active": None if ativa is None else int(ativa),
                 "is_cash_account": None if conta_caixa is None else int(conta_caixa),
+                "is_atm_account": None if conta_multibanco is None else int(conta_multibanco),
+                "is_transfer_account": (
+                    None if conta_transferencia is None else int(conta_transferencia)
+                ),
+                "currency_id": id_moeda,
+                "search": pesquisa,
+                "limit": limit,
+                "page": page,
             },
         )
 
@@ -321,27 +396,33 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     # tabela → (rota, nome do filtro de texto, filtros extra aceites {parâmetro da tool: parâmetro da API})
     tabelas_apoio: dict[str, tuple[str, str | None, dict[str, str]]] = {
         "paises": ("/tables/countries", "name", {"codigo": "country_code"}),
-        "taxas_iva": ("/tables/vats", "description", {}),
-        "condicoes_pagamento": ("/tables/payment-methods", "description", {}),
-        "modos_pagamento": ("/tables/payment-modes", "description", {"ativo": "is_active"}),
-        "bancos": ("/tables/banks", "description", {}),
-        "caixas": ("/tables/cashs", "description", {}),
+        "taxas_iva": ("/tables/vats", "description", {"pesquisa": "search"}),
+        "condicoes_pagamento": ("/tables/payment-methods", "description", {"pesquisa": "search"}),
+        "modos_pagamento": (
+            "/tables/payment-modes", "description", {"ativo": "is_active", "pesquisa": "search"}
+        ),
+        "bancos": ("/tables/banks", "description", {"pesquisa": "search"}),
+        "caixas": ("/tables/cashs", "description", {"pesquisa": "search"}),
         "distritos": ("/tables/districts", "name", {}),
         "concelhos": ("/tables/counties", "name", {"id_pai": "district_id"}),
-        "departamentos": ("/tables/departments", "name", {}),
-        "razoes_isencao_iva": ("/tables/exemption-reasons", "description", {}),
+        "departamentos": ("/tables/departments", "name", {"pesquisa": "search"}),
+        "razoes_isencao_iva": (
+            "/tables/exemption-reasons", "description", {"ativo": "is_active", "pesquisa": "search"}
+        ),
         "grupos_permissao": ("/tables/privileges", None, {}),
-        "classificacoes_entidade": ("/tables/classifications", "description", {}),
-        "setores_atividade": ("/tables/activity-sectors", "description", {}),
+        "classificacoes_entidade": ("/tables/classifications", "description", {"pesquisa": "search"}),
+        "setores_atividade": ("/tables/activity-sectors", "description", {"pesquisa": "search"}),
         "setores_armazem": (
             "/tables/sectors",
             "description",
-            {"ativo": "is_active", "id_pai": "warehouse_id", "codigo": "barcode"},
+            {"ativo": "is_active", "id_pai": "warehouse_id", "codigo": "barcode", "pesquisa": "search"},
         ),
         "classificacoes_ordem_servico": (
-            "/tables/service-order-classifications", "name", {"ativo": "is_active"}
+            "/tables/service-order-classifications",
+            "name",
+            {"ativo": "is_active", "pesquisa": "search"},
         ),
-        "metodos_envio": ("/tables/shipping-methods", "description", {}),
+        "metodos_envio": ("/tables/shipping-methods", "description", {"pesquisa": "search"}),
         "intervalos_tempo": ("/tables/time-intervals", None, {}),
         "zonas": ("/tables/zones", "name", {}),
     }
@@ -369,6 +450,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "zonas",
         ],
         texto: str | None = None,
+        pesquisa: str | None = None,
         codigo: str | None = None,
         ativo: bool | None = None,
         id_pai: int | None = None,
@@ -400,9 +482,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             texto: filtro exato pelo nome/descrição (ex. "Espanha", "30 Dias").
                 Não faz pesquisa parcial. Não se aplica a grupos_permissao nem
                 intervalos_tempo.
+            pesquisa: texto a procurar (parcial) no nome/descrição. Não se
+                aplica a paises, distritos, concelhos, zonas, grupos_permissao
+                nem intervalos_tempo.
             codigo: só paises (código exato, ex. "ESP") e setores_armazem
                 (código de barras).
-            ativo: só modos_pagamento, setores_armazem e
+            ativo: só modos_pagamento, razoes_isencao_iva, setores_armazem e
                 classificacoes_ordem_servico.
             id_pai: só concelhos (ID do distrito) e setores_armazem (ID do
                 armazém, de `listar_armazens`).
@@ -423,7 +508,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             if campo_texto is None:
                 raise ValueError(f"A tabela '{tabela}' não aceita o filtro 'texto'.")
             params[campo_texto] = texto
-        for nome, valor in (("codigo", codigo), ("ativo", ativo), ("id_pai", id_pai)):
+        for nome, valor in (
+            ("pesquisa", pesquisa), ("codigo", codigo), ("ativo", ativo), ("id_pai", id_pai)
+        ):
             if valor is None:
                 continue
             if nome not in extras:

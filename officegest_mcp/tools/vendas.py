@@ -5,8 +5,8 @@ e PDF. A emissão e a anulação só se registam com `OFFICEGEST_ALLOW_EMIT`.
 
 from __future__ import annotations
 
+import base64
 import datetime
-import json
 import logging
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
@@ -16,6 +16,8 @@ from mcp.server.fastmcp import FastMCP
 from .. import audit
 from ..client import OfficegestClient
 from ._shared import (
+    aviso_linhas_criadas,
+    distinguir_linhas_repetidas,
     executar_eliminacao,
     mesclar_extra,
     nao_encontrado,
@@ -140,6 +142,14 @@ def _corpo_documento_venda(dados: dict[str, Any]) -> dict[str, Any]:
     return corpo
 
 
+def _texto_quantidade(quantidade: float) -> str:
+    """Quantidade em texto sem ".0" nos inteiros (2.0 → "2"), como a API a
+    espera em "qty"."""
+    if isinstance(quantidade, float) and quantidade.is_integer():
+        return str(int(quantidade))
+    return str(quantidade)
+
+
 def _validar_linhas_venda(linhas: list[dict[str, Any]]) -> None:
     """Recusa, antes de qualquer pedido, linhas que a API aceitaria mal:
     quantidade em texto ou negativa (a API dá um 422 genérico sem indicar
@@ -201,6 +211,15 @@ def _resposta_simulacao(
         **extra,
     }
 
+# Limite de páginas de 250 que `listar_pagamentos_pendentes` junta (25 000
+# documentos), para um tenant enorme não prender a tool.
+_MAX_PAGINAS_PENDENTES = 100
+
+# Formato do PDF pedido a `GET /sales/{documents,drafts,receipts}/{tipo}/{n}`
+# (parâmetro `print`).
+_CODIGOS_PDF = {"A4": "A", "talao": "T", "original": "O"}
+
+
 # 5 campos de desconto por linha (confirmado no tenant de testes). Usado por `criar_nota_credito` e `clonar_documento_venda` —
 # extraído aqui para os dois nunca divergirem.
 _CAMPOS_DESCONTO = ("discount", "discount2", "discount3", "discount4", "discount5")
@@ -253,72 +272,6 @@ def _copiar_linha(
             if linha_original.get(campo) is not None:
                 linha[campo] = linha_original[campo]
     return linha
-
-
-def _mesclar_linhas_identicas(linhas: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Junta linhas cujos campos são TODOS iguais exceto `quantity`,
-    somando as quantidades numa só. No `POST /sales/documents/{tipo}`, duas linhas
-    100% idênticas (mesmo `idarticle`/`quantity`/`sellingprice`/
-    descontos) no mesmo pedido fazem a API DESCARTAR uma delas EM
-    SILÊNCIO — sem erro, sem aviso — o total do cabeçalho reflete só a
-    que sobrou. Confirmado com um teste mínimo isolado (2 linhas
-    idênticas → só 1 criada) e confirmado que `quantity` diferente, OU
-    um `line_ori` diferente (caso de `criar_nota_credito`, que por
-    isso NÃO precisa desta função — cada linha credita uma origem
-    diferente, nunca colidem), evita o descarte.
-
-    Sem isto, clonar um documento com duas linhas de mão de obra
-    coincidentemente iguais (comum em faturação de serviços) perderia
-    uma delas silenciosamente — o mesmo tipo de perda de dados que
-    motivou a correção de descontos em `criar_nota_credito`, só que
-    causada pela própria API, não por este MCP."""
-    fundidas: dict[str, dict[str, Any]] = {}
-    ordem: list[str] = []
-    for indice, linha in enumerate(linhas):
-        quantidade = linha.get("quantity")
-        if isinstance(quantidade, bool) or not isinstance(quantidade, (int, float)):
-            # Sem quantidade numérica não há o que somar: a linha segue tal
-            # como veio (e a API diz o que falta).
-            chave = f"#{indice}"
-        else:
-            # JSON (chaves ordenadas) em vez de um tuplo: aceita valores não
-            # "hashable" (listas, dicts) que um agente meta numa linha.
-            chave = json.dumps(
-                {k: v for k, v in linha.items() if k != "quantity"},
-                sort_keys=True,
-                default=str,
-            )
-        if chave in fundidas:
-            anterior = fundidas[chave]["quantity"]
-            if isinstance(anterior, int) and isinstance(quantidade, int):
-                fundidas[chave]["quantity"] = anterior + quantidade
-            else:
-                # Em Decimal para 0.1 + 0.2 dar 0.3 e não 0.30000000000000004.
-                fundidas[chave]["quantity"] = float(
-                    Decimal(str(anterior)) + Decimal(str(quantidade))
-                )
-        else:
-            fundidas[chave] = dict(linha)
-            ordem.append(chave)
-    return [fundidas[chave] for chave in ordem]
-
-
-def _juntar_linhas_identicas(
-    linhas: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """`_mesclar_linhas_identicas` mais o aviso para a resposta
-    ("linhas_juntas"), vazio quando nada foi junto."""
-    fundidas = _mesclar_linhas_identicas(linhas)
-    juntas = len(linhas) - len(fundidas)
-    if not juntas:
-        return fundidas, {}
-    return fundidas, {
-        "linhas_juntas": (
-            f"{len(linhas)} linhas enviadas como {len(fundidas)}: linhas iguais "
-            "exceto na quantidade foram juntas numa só, com a quantidade somada "
-            "(a API descartaria uma delas em silêncio)."
-        )
-    }
 
 
 def _pedidos_de_linhas(
@@ -484,17 +437,26 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_cliente: int | None = None,
         estado: str | None = None,
         numero_documento: str | None = None,
+        serie: str | None = None,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        matricula: str | None = None,
+        referencia: str | None = None,
+        mais_recentes_primeiro: bool = False,
         limit: int | None = None,
-        page: int | None = None,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         """Lista documentos de venda de UM tipo, com filtro por cliente,
-        estado ou número legível (`GET /sales/documents/{tipo}`). Para todos os tipos de uma
-        vez ou filtrar por datas, usa `relatorio_documentos_venda`; para os
-        últimos N dias, `relatorio_documentos_venda_recentes`; para a conta
-        corrente de um cliente (faturas, recibos, NC),
-        `listar_historico_documentos_cliente`. O "number" de cada documento é o
-        `numero` interno a passar às outras tools de Vendas (não o
-        "document_number" legível, ex. "FT 2026/15").
+        estado, número legível, série, datas, matrícula ou referência (`GET
+        /sales/documents/{tipo}`). Para todos os tipos de uma vez, usa
+        `relatorio_documentos_venda`; para os últimos N dias,
+        `relatorio_documentos_venda_recentes`; para a conta corrente de um
+        cliente, `listar_historico_documentos_cliente`. O "number" de cada
+        documento é o `numero` interno a passar às outras tools de Vendas
+        (não o "document_number" legível, ex. "FT 2026/15").
+
+        Pagina por cursor: com "tem_mais" true, repete com `cursor` =
+        "cursor_seguinte". Por omissão vem do mais antigo para o mais recente.
 
         Args:
             tipo: código do tipo de documento (ex. "FT"; ver
@@ -504,62 +466,105 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 códigos variam por tipo — ver `listar_estados_documento`.
             numero_documento: número legível tal como aparece na aplicação
                 (campo "document_number", ex. "FT 1/3"); correspondência exata.
-            limit: máximo de resultados por página.
-            page: número da página, a partir de 1.
+            serie: código da série (campo "serie", ex. "2026").
+            data_inicio: data mínima do documento, "AAAA-MM-DD".
+            data_fim: data máxima do documento, "AAAA-MM-DD".
+            matricula: só documentos desta viatura (exige o módulo de oficina).
+            referencia: texto contido na referência livre ("relation").
+            mais_recentes_primeiro: `True` ordena por data descendente.
+            limit: máximo de resultados por página (omissão 50, máximo 250).
+            cursor: "cursor_seguinte" da página anterior; omite na primeira.
 
         Returns:
             Objeto com "documentos": lista de {"number", "document_number",
             "serie", "customer_id", "customer_name", "total", "paid_value",
             "state", "date", "due_date", "plate", "relation" (referência livre
             gravada na criação do documento; `None` se não foi indicada)};
-            "pagina", "por_pagina", "tem_mais". Detalhe e linhas com
-            `obter_documento_venda`.
+            "cursor_seguinte", "por_pagina", "tem_mais". Detalhe e linhas
+            com `obter_documento_venda`.
+
+        Erros:
+            `ValueError` se uma data não for "AAAA-MM-DD" válida.
         """
-        params: dict[str, Any] = {}
-        if id_cliente is not None:
-            params["customer_id"] = id_cliente
-        if estado is not None:
-            params["state"] = estado
-        if numero_documento is not None:
-            params["document_number"] = numero_documento
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        if data_inicio is not None:
+            validar_data_iso(data_inicio, "data_inicio")
+        if data_fim is not None:
+            validar_data_iso(data_fim, "data_fim")
+        filtros = {
+            "customer_id": id_cliente,
+            "state": estado,
+            # `document_number` sem operador é "contém" ("FT 1/1" apanha "FT 1/10").
+            "filter[document_number][eq]": numero_documento,
+            "serie": serie,
+            "filter[date][gte]": data_inicio,
+            "filter[date][lte]": data_fim,
+            "plate": matricula,
+            "filter[relation][ct]": referencia,
+            "sort": "-date" if mais_recentes_primeiro else None,
+            "limit": limit,
+            "cursor": cursor,
+        }
+        params = {k: v for k, v in filtros.items() if v is not None}
 
         response = await client.get(f"/sales/documents/{tipo}", params=params)
         meta = response.get("meta", {})
         return {
             "documentos": response.get("data", []),
-            "pagina": meta.get("current_page"),
+            "cursor_seguinte": meta.get("next"),
             "por_pagina": meta.get("per_page"),
             "tem_mais": meta.get("has_more"),
         }
 
     @mcp.tool()
-    async def obter_documento_venda(tipo: str, numero: int | str) -> dict[str, Any]:
+    async def obter_documento_venda(
+        tipo: str,
+        numero: int | str,
+        pdf: Literal["A4", "talao", "original"] | None = None,
+        modelo_impressao: str | None = None,
+        sem_valores: bool = False,
+        incluir_encomenda_origem: bool = False,
+    ) -> dict[str, Any]:
         """Obtém um documento de venda completo — cabeçalho, estado atual
-        e linhas (`GET /sales/documents/{tipo}/{numero}`). É aqui que se vê
-        o estado atual ("state") e o "linenumber" de cada linha, usado em
-        `criar_nota_credito` e `clonar_documento_venda`.
+        e linhas (`GET /sales/documents/{tipo}/{numero}`) — e, a pedido, o
+        link do PDF. É aqui que se vê o estado atual ("state") e o
+        "linenumber" de cada linha, usado em `criar_nota_credito` e
+        `clonar_documento_venda`. Para enviar o documento por email, usa
+        `enviar_documento_venda_email`.
 
         Args:
             tipo: código do tipo de documento (ex. "FT").
             numero: número do documento: o interno (campo "number", ex. 100003) ou o legível
                 tal como aparece na aplicação (ex. "FT 1/3"), convertido automaticamente.
+            pdf: pede o link do PDF em "pdf": "A4" (impressão normal),
+                "talao" (formato de talão) ou "original" (cópia arquivada na
+                emissão, sem marca de 2.ª via).
+            modelo_impressao: nome de um modelo de impressão da empresa para o
+                PDF; omissão: o modelo do tipo de documento.
+            sem_valores: `True` imprime sem valores (só guias de transporte e
+                tipos configurados para isso).
+            incluir_encomenda_origem: `True` acrescenta a cada linha
+                "order_documentnumber" (a encomenda de origem).
 
         Returns:
             Cabeçalho (customer_id, state, is_canceled, date, total,
-            total_without_vat, vat_value, observations, moradas) e "lines"
+            total_without_vat, vat_value, observations, moradas), "lines"
             (cada uma com "linenumber", "idarticle", "quantity",
-            "sellingprice" sem IVA e descontos).
+            "sellingprice" sem IVA e descontos) e, com `pdf`, "pdf" (link
+            de download do PDF).
 
         Erros:
             404 se não existir documento com esse tipo e número.
         """
         numero = await resolver_numero_documento(client, tipo, numero)
+        opcoes = {
+            "print": _CODIGOS_PDF[pdf] if pdf is not None else None,
+            "layout_venda": modelo_impressao if pdf is not None else None,
+            "print_with_values": "F" if pdf is not None and sem_valores else None,
+            "getoriginalorder": "T" if incluir_encomenda_origem else None,
+        }
+        params = {k: v for k, v in opcoes.items() if v is not None}
         try:
-            response = await client.get(f"/sales/documents/{tipo}/{numero}")
+            response = await client.get(f"/sales/documents/{tipo}/{numero}", params=params or None)
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
                 status_code=exc.status_code,
@@ -589,9 +594,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         total estimado sem IVA, sem criar nada. Com `confirm=True` emite
         um documento fiscal real.
 
-        Duas linhas iguais em tudo exceto a quantidade (artigo, preço e
-        descontos) são juntas numa só, somando a quantidade, antes da
-        simulação e do envio: a API descartaria uma em silêncio. Ao
+        Linhas repetidas mantêm-se: a repetição segue com desconto 0
+        explícito, para a API não a descartar. Ao
         replicar linhas já faturadas, envia os descontos — sem eles a
         linha sai ao preço de tabela. Preços negativos são recusados:
         para creditar, usa `criar_nota_credito`.
@@ -628,7 +632,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             `confirm=True`: "numero_documento" (o `numero` interno),
             "documento" (totais, "emailsent") e "linhas" (numa NC, com
             linhas informativas "Com origem em: ..."). Nos dois,
-            "linhas_juntas" se houve linhas juntas.
+            "linhas_repetidas" se houve linhas repetidas; com
+            `confirm=True`, "aviso_linhas" se a API criou menos linhas.
 
         Erros:
             422 se faltar um campo nas linhas ou o email for inválido;
@@ -639,7 +644,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         linhas = _linhas_nomes_internos(linhas)
         _validar_linhas_venda(linhas)
         linhas, precos_preenchidos = await _preencher_precos(id_cliente, linhas)
-        linhas, juntas = _juntar_linhas_identicas(linhas)
+        linhas, juntas = distinguir_linhas_repetidas(linhas)
         dados: dict[str, Any] = {
             "idcustomer": id_cliente,
             "lines": linhas,
@@ -666,6 +671,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "documento": data.get("document"),
             "linhas": data.get("lines"),
             **juntas,
+            **aviso_linhas_criadas(len(linhas), data.get("lines")),
         }
         audit.registar(
             "criar_documento_venda",
@@ -683,32 +689,30 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def atualizar_documento_venda(
         tipo: str,
         numero: int | str,
-        extra: dict[str, Any],
+        integrado: bool,
     ) -> dict[str, Any]:
-        """Altera campos do cabeçalho de um documento de venda, ex.
-        observações (`PATCH /sales/documents/{tipo}/{numero}`), e devolve o
-        documento atualizado. Para mudar o estado (aprovar, fechar), usa
-        `atualizar_estado_documento_venda`; para anular,
-        `anular_documento_venda`.
+        """Marca um documento de venda como integrado, ou não, num sistema
+        externo (ex. contabilidade) (`PATCH /sales/documents/{tipo}/{numero}`),
+        e devolve o documento. É o único campo que a API deixa alterar num
+        documento emitido: observações, datas ou linhas não se alteram. Para
+        mudar o estado (aprovar, fechar), usa `atualizar_estado_documento_venda`;
+        para anular, `anular_documento_venda`.
 
         Args:
             tipo: código do tipo de documento (ex. "FT").
             numero: número do documento: o interno (campo "number", ex. 100003) ou o legível
                 tal como aparece na aplicação (ex. "FT 1/3"), convertido automaticamente.
-            extra: campos a alterar, ex. {"observations": "...",
-                "integrated": false}. Se a API responder 422 a pedir
-                `integrated`, inclui-o (booleano), mesmo que só alteres
-                outro campo.
+            integrado: `True` marca como integrado; `False` retira a marca.
 
         Returns:
-            O documento atualizado, no formato de `obter_documento_venda`.
+            O documento, no formato de `obter_documento_venda`.
 
         Erros:
             404 se não existir documento com esse tipo e número.
         """
         numero = await resolver_numero_documento(client, tipo, numero)
         try:
-            await client.patch(f"/sales/documents/{tipo}/{numero}", json=extra)
+            await client.patch(f"/sales/documents/{tipo}/{numero}", json={"integrated": integrado})
             response = await client.get(f"/sales/documents/{tipo}/{numero}")
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
@@ -749,6 +753,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         tipo: str,
         numero: int | str,
         estado: str,
+        observacoes: str | None = None,
         confirm: bool = False,
     ) -> dict[str, Any]:
         """Muda o estado de um documento de venda, ex. aprovar ou recusar
@@ -765,6 +770,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 tal como aparece na aplicação (ex. "FT 1/3"), convertido automaticamente.
             estado: código do novo estado (campo "status" de
                 `listar_proximos_estados_documento_venda`).
+            observacoes: nota registada com a mudança de estado.
             confirm: `False` (omissão) só simula; `True` muda o estado.
 
         Returns:
@@ -778,6 +784,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """
         numero = await resolver_numero_documento(client, tipo, numero)
         endpoint = f"/sales/documents/{tipo}/{numero}/status"
+        corpo: dict[str, Any] = {"status": estado}
+        if observacoes is not None:
+            corpo["observations"] = observacoes
         if not confirm:
             documento = await obter_ou_404(
                 client,
@@ -787,12 +796,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             transicoes = (await client.get(endpoint) or {}).get("data", [])
             return simular_escrita(
                 f"mudar o estado do documento {tipo} {numero} para '{estado}'",
-                "PATCH", endpoint, {"status": estado},
+                "PATCH", endpoint, corpo,
                 estado_atual=documento.get("state") if isinstance(documento, dict) else None,
                 transicoes_permitidas=transicoes,
             )
         try:
-            await client.patch(endpoint, json={"status": estado})
+            await client.patch(endpoint, json=corpo)
             response = await client.get(f"/sales/documents/{tipo}/{numero}")
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
@@ -887,14 +896,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return resultado
 
     @mcp.tool()
-    async def listar_pagamentos_pendentes(id_cliente: int | None = None) -> dict[str, Any]:
+    async def listar_pagamentos_pendentes(
+        id_cliente: int | None = None, data_ate: str | None = None
+    ) -> dict[str, Any]:
         """Lista os documentos de venda por liquidar (faturas, notas de
         crédito/débito) com o saldo pendente somado por moeda (`GET
-        /sales/pending-payment`). A API devolve sempre a lista completa do
-        tenant, sem paginação; `id_cliente` filtra depois de a receber.
-        Para um só cliente com dias de atraso e paginação, usa
-        `listar_dividas_cliente`; para o saldo de conta corrente,
-        `obter_saldo_cliente`; ranking de devedores,
+        /sales/pending-payment`). A tool junta todas as páginas da API, por
+        isso o saldo cobre todos os pendentes do filtro. Para um só cliente
+        com dias de atraso, usa `listar_dividas_cliente`; para o saldo de
+        conta corrente, `obter_saldo_cliente`; ranking de devedores,
         `relatorio_maiores_devedores`; faturas por vencimento,
         `relatorio_faturas_clientes_por_liquidar`. O "number" e o
         "document_type" daqui servem para `criar_recibo`.
@@ -902,6 +912,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_cliente: ID interno do cliente (ver `procurar_clientes`);
                 omite para todos os pendentes do tenant.
+            data_ate: só documentos com data até este dia, "AAAA-MM-DD";
+                omissão: hoje.
 
         Returns:
             Objeto com "pendentes": lista de {"number", "document_type",
@@ -909,15 +921,23 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "canceled", "debit_credit", "retention"}; "saldo_por_moeda":
             {moeda: soma de total - amount_paid dos não cancelados}, ex.
             {"EUR": 1234.56}; "total_documentos".
+
+        Erros:
+            422 se o cliente não existir. `ValueError` se `data_ate` não for
+            "AAAA-MM-DD" válida.
         """
-        response = await client.get("/sales/pending-payment")
-        pendentes = response.get("data", [])
+        params: dict[str, Any] = {"limit": 250}
         if id_cliente is not None:
-            pendentes = [
-                doc
-                for doc in pendentes
-                if str(doc.get("customer_id")) == str(id_cliente)
-            ]
+            params["filter[customer_id][eq]"] = str(id_cliente)
+        if data_ate is not None:
+            validar_data_iso(data_ate, "data_ate")
+            params["filter[date][lte]"] = data_ate
+        pendentes: list[Any] = []
+        for pagina in range(1, _MAX_PAGINAS_PENDENTES + 1):
+            response = await client.get("/sales/pending-payment", params={**params, "page": pagina})
+            pendentes.extend(response.get("data") or [])
+            if not (response.get("meta") or {}).get("has_more"):
+                break
 
         saldo_por_moeda: dict[str, float] = {}
         for doc in pendentes:
@@ -1113,9 +1133,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Sem `linhas`, copia todas as linhas do original exceto as
         informativas (idarticle "."), com quantidade 0 ou com total sem
-        IVA 0. Linhas totalmente iguais são juntas numa só (somando a
-        quantidade) antes de enviar, porque a API descartaria uma em
-        silêncio.
+        IVA 0. As linhas repetidas mantêm-se, como em
+        `criar_documento_venda`.
 
         Args:
             tipo_original: código do tipo do documento a clonar (ex.
@@ -1201,8 +1220,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "idcustomer": id_cliente
             if id_cliente is not None
             else documento_original.get("customer_id"),
-            "lines": _mesclar_linhas_identicas(linhas_clone),
+            "lines": linhas_clone,
         }
+        dados["lines"], repetidas = distinguir_linhas_repetidas(linhas_clone)
         if serie_destino is not None:
             dados["serie"] = serie_destino
         mesclar_extra(dados, extra)
@@ -1214,6 +1234,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 f"clonar o documento '{tipo_original}' {numero_original} para '{tipo_final}'",
                 _corpo_documento_venda(dados),
                 **_estimativa_simulacao(dados["lines"], extra),
+                **repetidas,
             )
 
         response = await client.post(f"/sales/documents/{tipo_final}", json=_corpo_documento_venda(dados))
@@ -1223,6 +1244,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "documento": data.get("document"),
             "linhas": data.get("lines"),
             "documento_original": {"tipo": tipo_original, "numero": numero_original},
+            **repetidas,
+            **aviso_linhas_criadas(len(dados["lines"]), data.get("lines")),
         }
         audit.registar(
             "clonar_documento_venda",
@@ -1272,9 +1295,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         só simula: o email não se desfaz, por isso passa `confirm=True`
         depois de mostrar a simulação ao utilizador.
 
-        Linhas iguais exceto na quantidade são juntas numa só, somando a
-        quantidade (a API descartaria uma em silêncio). Preços
-        negativos são recusados.
+        As linhas seguem tal como vêm, mesmo as repetidas (nos rascunhos de
+        venda a API mantém-nas). Preços negativos são recusados.
 
         Args:
             tipo: código do tipo de rascunho (ver
@@ -1297,8 +1319,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             Objeto com "numero_rascunho" (o `numero` para
             `obter_rascunho_venda`/`eliminar_rascunho_venda`), "rascunho"
             (cabeçalho completo, já com as moradas do cliente),
-            "linhas" e "linhas_juntas" (quando houve linhas iguais
-            juntas). Simulação (email sem `confirm`): "simulacao",
+            e "linhas". Simulação (email sem `confirm`): "simulacao",
             "aviso", "pedido", "precos_preenchidos".
 
         Erros:
@@ -1309,7 +1330,6 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         linhas = _linhas_nomes_internos(linhas)
         _validar_linhas_venda(linhas)
         linhas, precos_preenchidos = await _preencher_precos(id_cliente, linhas)
-        linhas, juntas = _juntar_linhas_identicas(linhas)
         dados: dict[str, Any] = {
             "idcustomer": id_cliente,
             "lines": linhas,
@@ -1326,7 +1346,6 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 f"criar um rascunho '{tipo}' para o cliente {id_cliente} e enviá-lo por email",
                 "POST", endpoint, dados,
                 precos_preenchidos=precos_preenchidos,
-                **juntas,
             )
 
         response = await client.post(endpoint, json=dados)
@@ -1335,21 +1354,29 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "numero_rascunho": data.get("number"),
             "rascunho": data,
             "linhas": data.get("lines"),
-            **juntas,
         }
 
     @mcp.tool()
     async def listar_rascunhos_venda(
         tipo: str,
+        id_cliente: int | None = None,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        matricula: str | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
-        """Lista rascunhos de venda de um tipo (`GET /sales/drafts/{tipo}`).
-        Para documentos finais, usa `listar_documentos_venda`.
+        """Lista rascunhos de venda de um tipo, com filtro por cliente,
+        datas ou matrícula (`GET /sales/drafts/{tipo}`). Para documentos
+        finais, usa `listar_documentos_venda`.
 
         Args:
             tipo: código do tipo de rascunho (ver
                 `listar_tipos_rascunho_venda`).
+            id_cliente: ID interno do cliente (ver `procurar_clientes`).
+            data_inicio: data mínima do rascunho, "AAAA-MM-DD".
+            data_fim: data máxima do rascunho, "AAAA-MM-DD".
+            matricula: só rascunhos desta viatura (exige o módulo de oficina).
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -1357,12 +1384,23 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             Objeto com "rascunhos": lista de {"number" (o `numero` para
             `obter_rascunho_venda`), "serie", "customer_id", "vat_number",
             "date", "total", "plate"}; "pagina", "por_pagina", "tem_mais".
+
+        Erros:
+            `ValueError` se uma data não for "AAAA-MM-DD" válida.
         """
-        params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        if data_inicio is not None:
+            validar_data_iso(data_inicio, "data_inicio")
+        if data_fim is not None:
+            validar_data_iso(data_fim, "data_fim")
+        filtros = {
+            "customer_id": id_cliente,
+            "filter[date][gte]": data_inicio,
+            "filter[date][lte]": data_fim,
+            "plate": matricula,
+            "limit": limit,
+            "page": page,
+        }
+        params = {k: v for k, v in filtros.items() if v is not None}
 
         response = await client.get(f"/sales/drafts/{tipo}", params=params)
         meta = response.get("meta", {})
@@ -1374,25 +1412,32 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         }
 
     @mcp.tool()
-    async def obter_rascunho_venda(tipo: str, numero: int) -> dict[str, Any]:
+    async def obter_rascunho_venda(
+        tipo: str, numero: int, pdf: Literal["A4", "talao"] | None = None
+    ) -> dict[str, Any]:
         """Obtém um rascunho de venda completo, com cabeçalho e linhas
-        (`GET /sales/drafts/{tipo}/{numero}`). Para documentos finais,
-        usa `obter_documento_venda`.
+        (`GET /sales/drafts/{tipo}/{numero}`), e, a pedido, o link do PDF.
+        Para documentos finais, usa `obter_documento_venda`.
 
         Args:
             tipo: código do tipo de rascunho (ex. "FP").
             numero: número do rascunho (campo "number" de
                 `listar_rascunhos_venda` ou "numero_rascunho" de
                 `criar_rascunho_venda`).
+            pdf: pede o link do PDF em "pdf": "A4" ou "talao".
 
         Returns:
-            O rascunho: cabeçalho (moradas, totais com/sem IVA) e "lines".
+            O rascunho: cabeçalho (moradas, totais com/sem IVA), "lines" e,
+            com `pdf`, "pdf" (link de download).
 
         Erros:
             404 se não existir rascunho com esse tipo e número.
         """
         try:
-            response = await client.get(f"/sales/drafts/{tipo}/{numero}")
+            response = await client.get(
+                f"/sales/drafts/{tipo}/{numero}",
+                params={"print": _CODIGOS_PDF[pdf]} if pdf is not None else None,
+            )
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
                 status_code=exc.status_code,
@@ -1420,17 +1465,25 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_recibos(
         tipo: str,
+        id_cliente: int | None = None,
+        estado: str | None = None,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
-        """Lista recibos de um tipo (`GET /sales/receipts/{tipo}`), sem
-        filtro por cliente. Para os documentos que cada recibo pagou, usa
-        `obter_recibo`; para a conta corrente de um cliente,
+        """Lista recibos de um tipo, com filtro por cliente, estado ou datas
+        (`GET /sales/receipts/{tipo}`). Para os documentos que cada recibo
+        pagou, usa `obter_recibo`; para a conta corrente de um cliente,
         `listar_historico_documentos_cliente`.
 
         Args:
             tipo: código do tipo de recibo (ver `listar_tipos_recibo`;
                 normalmente "R").
+            id_cliente: ID interno do cliente (ver `procurar_clientes`).
+            estado: código de estado (ex. "ABR", "ANU" anulado).
+            data_inicio: data mínima do recibo, "AAAA-MM-DD".
+            data_fim: data máxima do recibo, "AAAA-MM-DD".
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -1439,12 +1492,23 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             `obter_recibo`/`anular_recibo`), "document_number", "serie",
             "customer_id", "total", "paid_value", "state", "date"};
             "pagina", "por_pagina", "tem_mais".
+
+        Erros:
+            `ValueError` se uma data não for "AAAA-MM-DD" válida.
         """
-        params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        if data_inicio is not None:
+            validar_data_iso(data_inicio, "data_inicio")
+        if data_fim is not None:
+            validar_data_iso(data_fim, "data_fim")
+        filtros = {
+            "customer_id": id_cliente,
+            "filter[state][eq]": estado,
+            "filter[date][gte]": data_inicio,
+            "filter[date][lte]": data_fim,
+            "limit": limit,
+            "page": page,
+        }
+        params = {k: v for k, v in filtros.items() if v is not None}
 
         response = await client.get(f"/sales/receipts/{tipo}", params=params)
         meta = response.get("meta", {})
@@ -1456,25 +1520,34 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         }
 
     @mcp.tool()
-    async def obter_recibo(tipo: str, numero: int) -> dict[str, Any]:
+    async def obter_recibo(
+        tipo: str, numero: int, pdf: Literal["A4", "talao", "original"] | None = None
+    ) -> dict[str, Any]:
         """Obtém um recibo completo, incluindo os documentos que pagou
-        (`GET /sales/receipts/{tipo}/{numero}`).
+        (`GET /sales/receipts/{tipo}/{numero}`), e, a pedido, o link do PDF.
+        Para o enviar por email, usa `enviar_documento_venda_email` com
+        `recibo=True`.
 
         Args:
             tipo: código do tipo de recibo (ex. "R").
             numero: número do recibo (campo "number" de `listar_recibos`
                 ou "numero_recibo" de `criar_recibo`).
+            pdf: pede o link do PDF em "pdf": "A4", "talao" ou "original"
+                (cópia arquivada na emissão).
 
         Returns:
             Os campos de `listar_recibos` mais "lines": documentos pagos,
             cada um com "document_number", "document_type" e
-            "paid_value".
+            "paid_value"; com `pdf`, "pdf" (link de download).
 
         Erros:
             404 se não existir recibo com esse tipo e número.
         """
         try:
-            response = await client.get(f"/sales/receipts/{tipo}/{numero}")
+            response = await client.get(
+                f"/sales/receipts/{tipo}/{numero}",
+                params={"print": _CODIGOS_PDF[pdf]} if pdf is not None else None,
+            )
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
                 status_code=exc.status_code,
@@ -1493,21 +1566,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         confirm: bool = False,
     ) -> dict[str, Any]:
         """Regista o pagamento de um ou mais documentos de venda emitindo
-        um recibo (`POST /sales/receipts/{tipo}`). Cada documento é
-        sempre liquidado pelo valor TOTAL em dívida: não há pagamento
-        parcial (a API ignora campos de valor, por isso esta tool não os
-        aceita). Encontra os documentos a pagar em `listar_pagamentos_pendentes`
-        ("number" e "document_type").
+        um recibo (`POST /sales/receipts/{tipo}`). Sem "valor", cada
+        documento é liquidado pelo saldo em dívida; com "valor", só essa
+        parte (pagamento parcial). Encontra os documentos a pagar em
+        `listar_pagamentos_pendentes` ("number" e "document_type").
 
         Por omissão (`confirm=False`) só simula: devolve o payload, sem
-        total (o valor pago é o saldo pendente de cada documento), sem
         registar nada. Com `confirm=True` regista o pagamento; para o
         reverter, usa `anular_recibo`.
-
-        A API devolve o mesmo 422 "Invalid lines[0][document]" quando o
-        documento não existe, o tipo não é o do documento, `id_cliente`
-        não é o "customer_id" do documento ou o documento já está pago.
-        Para saber qual, verifica-o com `obter_documento_venda`.
 
         Args:
             tipo: código do tipo de recibo (ver `listar_tipos_recibo`;
@@ -1516,9 +1582,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "customer_id" de todos os documentos a pagar.
             linhas: pelo menos uma; dicts com "numero_documento" (número
                 interno do documento: campo "number" de
-                `listar_pagamentos_pendentes`) e "tipo_documento" (ex. "FT").
-                Ex. [{"numero_documento": 999900297, "tipo_documento":
-                "FT"}].
+                `listar_pagamentos_pendentes`), "tipo_documento" (ex. "FT") e,
+                opcional, "valor" (a pagar, > 0, até ao saldo pendente). Ex.
+                [{"numero_documento": 999900297, "tipo_documento": "FT"}].
             extra: campos opcionais do cabeçalho do recibo.
             confirm: `False` (omissão) só simula; `True` regista o
                 pagamento a sério.
@@ -1530,7 +1596,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "paid_value" aplicado a cada documento).
 
         Erros:
-            422 "Invalid lines[0][document]": ver as causas acima.
+            422 com a linha e a causa (documento inexistente, de outro
+            cliente, anulado, já pago, ou "valor" acima do pendente).
+            `ValueError` se "valor" não for um número positivo.
         """
         if not linhas:
             raise ValueError("linhas tem de ter pelo menos um documento a liquidar.")
@@ -1542,16 +1610,23 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                     '"numero_documento" (campo "number" de listar_pagamentos_pendentes) e '
                     '"tipo_documento" (ex. "FT").'
                 )
-        dados: dict[str, Any] = {
-            "idcustomer": id_cliente,
-            "lines": [
-                {
-                    "documentnumber": linha["numero_documento"],
-                    "documenttype": linha["tipo_documento"],
-                }
-                for linha in linhas
-            ],
-        }
+            if "valor" in linha:
+                valor = _numero(linha["valor"])
+                if valor is None or valor <= 0:
+                    raise ValueError(
+                        f"linhas[{indice}].valor={linha['valor']!r} tem de ser um número "
+                        "positivo; omite-o para liquidar o saldo pendente todo."
+                    )
+        linhas_api: list[dict[str, Any]] = []
+        for linha in linhas:
+            linha_api = {
+                "documentnumber": linha["numero_documento"],
+                "documenttype": linha["tipo_documento"],
+            }
+            if "valor" in linha:
+                linha_api["valuetopay"] = linha["valor"]
+            linhas_api.append(linha_api)
+        dados: dict[str, Any] = {"idcustomer": id_cliente, "lines": linhas_api}
         mesclar_extra(dados, extra)
 
         if not confirm:
@@ -1663,13 +1738,25 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         data_inicio: str | None = None,
         data_fim: str | None = None,
         tipos_documento: list[str] | None = None,
+        id_cliente: int | None = None,
+        nif_cliente: str | None = None,
+        nome_cliente: str | None = None,
+        serie: str | None = None,
+        numero_documento: str | None = None,
+        anulados: bool | None = None,
+        so_conta_corrente: bool = False,
+        vencimento_antes_de: str | None = None,
+        id_comercial: int | None = None,
+        id_colaborador: int | None = None,
     ) -> dict[str, Any]:
         """Lista documentos de venda de TODOS os tipos, incluindo Ordens
-        de Serviço ("OS"), com filtro por intervalo de datas e por tipos,
-        paginado (`GET /sales/reports/documents`). Para um só tipo com
-        filtro por cliente ou estado, usa `listar_documentos_venda`; para
-        os últimos N dias, `relatorio_documentos_venda_recentes`; para a
-        conta corrente de um cliente, `listar_historico_documentos_cliente`.
+        de Serviço ("OS"), com filtros por datas, tipos, cliente, série,
+        anulação, vencimento, comercial e colaborador, paginado, do mais
+        recente para o mais antigo (`GET /sales/reports/documents`). Sem
+        datas, cobre o mês corrente até hoje. Para um só tipo com filtro por
+        estado, usa `listar_documentos_venda`; para os últimos N dias,
+        `relatorio_documentos_venda_recentes`; para a conta corrente de um
+        cliente, `listar_historico_documentos_cliente`.
 
         Args:
             limit: máximo de resultados por página.
@@ -1678,6 +1765,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             data_fim: fim do intervalo, "AAAA-MM-DD".
             tipos_documento: lista de códigos de tipo a incluir (ex.
                 ["FT", "FR"]); omite para todos os tipos.
+            id_cliente: ID interno do cliente (ver `procurar_clientes`).
+            nif_cliente: NIF do cliente no documento.
+            nome_cliente: texto contido no nome do cliente no documento.
+            serie: código da série (ex. "2026").
+            numero_documento: número legível exato (ex. "FT 1/3").
+            anulados: `True` só anulados; `False` só não anulados; omissão:
+                todos.
+            so_conta_corrente: `True` só documentos que atualizam a conta
+                corrente (faturas, faturas-recibo, notas de crédito/débito).
+            vencimento_antes_de: só documentos com vencimento anterior a este
+                dia, "AAAA-MM-DD" (ex. hoje, para os vencidos).
+            id_comercial: código do comercial/vendedor (ver
+                `procurar_comerciais`).
+            id_colaborador: ID do colaborador que emitiu (ver
+                `procurar_colaboradores`).
 
         Returns:
             Objeto com "documentos": lista de {"document_type",
@@ -1703,6 +1805,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["end_date"] = data_fim
         if tipos_documento is not None:
             params["filter[document_types][]"] = tipos_documento
+        if vencimento_antes_de is not None:
+            validar_data_iso(vencimento_antes_de, "vencimento_antes_de")
+        filtros = {
+            "customer_id": id_cliente,
+            "customer_tax_id": nif_cliente,
+            "customer_name": nome_cliente,
+            "serie": serie,
+            "document_number": numero_documento,
+            "canceled": None if anulados is None else ("T" if anulados else "F"),
+            "updated_current_account": "T" if so_conta_corrente else None,
+            "due_date_lt": vencimento_antes_de,
+            "vendor_code": id_comercial,
+            "employee_code": id_colaborador,
+        }
+        params.update({k: v for k, v in filtros.items() if v is not None})
 
         try:
             response = await client.get("/sales/reports/documents", params=params)
@@ -1764,15 +1881,30 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         )
 
     @mcp.tool()
-    async def listar_validacoes_documentos(tipos: list[str]) -> dict[str, Any]:
-        """Lista documentos de venda com o resumo da validação de
+    async def listar_validacoes_documentos(
+        tipos: list[str],
+        id_cliente: int | None = None,
+        pesquisa: str | None = None,
+        incluir_validados: bool = False,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
+        """Lista documentos de venda em aberto com o resumo da validação de
         picking/expedição — quanto da mercadoria faturada já foi
-        fisicamente separada/lida (`GET /sales/document-validations`).
-        Para o detalhe por linha, usa `listar_linhas_validacao_documento`.
+        fisicamente separada/lida (`GET /sales/document-validations`). Por
+        omissão só os que ainda têm quantidades por validar. Para o detalhe
+        por linha, usa `listar_linhas_validacao_documento`.
 
         Args:
             tipos: lista de códigos de tipo a incluir, pelo menos um (ex.
                 ["FT"] ou ["FA", "FT"]; ver `listar_tipos_documento`).
+            id_cliente: ID interno do cliente (ver `procurar_clientes`).
+            pesquisa: texto contido no nome do cliente ou no número legível
+                do documento, ou o NIF exato.
+            incluir_validados: `True` inclui também os documentos já
+                totalmente validados.
+            limit: máximo de documentos por página (omissão 500, máximo 1000).
+            page: número da página, a partir de 1.
 
         Returns:
             Objeto com "documentos": lista de {"number" (número interno,
@@ -1780,16 +1912,36 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             (legível, ex. "FT 2026/15"), "type", "serie", "customer_id",
             "customer_name", "total", "date", "purchase", "missing"/
             "excess" (quantidades por validar/a mais), "validated" (1
-            assim que pelo menos uma linha tem quantidade validada)}.
+            assim que pelo menos uma linha tem quantidade validada)};
+            "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(
-            "/sales/document-validations", params={"types": ",".join(tipos)}
-        )
-        return {"documentos": response.get("data", [])}
+        filtros = {
+            "types": ",".join(tipos),
+            "filter[id]": None if id_cliente is None else str(id_cliente),
+            # A API espera o texto em base64.
+            "search[txt]": (
+                None if not pesquisa else base64.b64encode(pesquisa.encode("utf-8")).decode("ascii")
+            ),
+            "only_missing": "false" if incluir_validados else None,
+            "limit": limit,
+            "page": page,
+        }
+        params = {k: v for k, v in filtros.items() if v is not None}
+        response = await client.get("/sales/document-validations", params=params)
+        meta = response.get("meta") or {}
+        return {
+            "documentos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def listar_linhas_validacao_documento(
-        numero: int, tipos: list[str]
+        numero: int,
+        tipo: str,
+        limit: int | None = None,
+        page: int | None = None,
     ) -> dict[str, Any]:
         """Lista as linhas de um documento de venda com a quantidade
         faturada, já validada e pendente de picking/expedição (`GET
@@ -1800,36 +1952,53 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             numero: número interno do documento (campo "number" de
                 `listar_validacoes_documentos`), não o "document_number"
                 legível (ex. "FT 2026/15").
-            tipos: lista de códigos de tipo (a mesma usada em
-                `listar_validacoes_documentos`); obrigatória mesmo
-                sabendo o tipo do documento.
+            tipo: código do tipo do documento (campo "type" de
+                `listar_validacoes_documentos`, ex. "FT").
+            limit: máximo de linhas por página (omissão 100, máximo 500).
+            page: número da página, a partir de 1.
 
         Returns:
             Objeto com "linhas": lista de {"id" (id do artigo),
             "description", "qty"/"qty_doc" (quantidade no documento),
             "qty_read"/"qty_real_read" (quantidade já validada),
             "qty_diff", "qty_fact", "qty_pend", "stock", "barcodes",
-            "has_lot"/"lot"}, e "documento": o mesmo resumo devolvido por
-            listar_validacoes_documentos, para este documento específico.
+            "has_lot"/"lot"}; "documento": o mesmo resumo devolvido por
+            listar_validacoes_documentos, para este documento; "total_linhas",
+            "pagina", "por_pagina", "tem_mais".
         """
+        filtros = {"types": tipo, "limit": limit, "page": page}
         response = await client.get(
             f"/sales/document-validations/{numero}/lines",
-            params={"types": ",".join(tipos)},
+            params={k: v for k, v in filtros.items() if v is not None},
         )
-        dados = response.get("data", {})
-        return {"linhas": dados.get("lines", []), "documento": dados.get("document", {})}
+        dados = response.get("data") or {}
+        meta = response.get("meta") or {}
+        return {
+            "linhas": dados.get("lines", []),
+            "documento": dados.get("document") or {},
+            "total_linhas": dados.get("total"),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def validar_linha_documento(
-        numero: int, tipo: str, id_artigo: str, quantidade: int
+        numero: int,
+        tipo: str,
+        id_artigo: str,
+        quantidade: float,
+        somar: bool = False,
+        lote: str | None = None,
+        linha: int | None = None,
     ) -> dict[str, Any]:
         """Regista a quantidade validada (fisicamente separada/lida) de
         uma linha de um documento de venda (`POST
-        /sales/document-validations/{numero}/lines`). Não é cumulativo:
-        `quantidade` substitui o valor anterior, por isso repetir a
-        chamada não duplica. Atualiza "qty_read" da linha e
-        "missing"/"validated" do documento. Desfaz-se com
-        `remover_validacao_linha_documento`.
+        /sales/document-validations/{numero}/lines`). Por omissão
+        `quantidade` substitui o valor anterior, por isso repetir a chamada
+        não duplica; com `somar=True` soma-a (ex. cada leitura de código de
+        barras). Atualiza "qty_read" da linha e "missing"/"validated" do
+        documento. Desfaz-se com `remover_validacao_linha_documento`.
 
         Args:
             numero: número interno do documento (campo "number" de
@@ -1837,24 +2006,52 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             tipo: código do tipo de documento (ex. "FT").
             id_artigo: código do artigo (campo "id" da linha em
                 `listar_linhas_validacao_documento`).
-            quantidade: quantidade validada total desta linha (valor
-                absoluto, não incremento).
+            quantidade: quantidade validada total desta linha (ou, com
+                `somar`, a acrescentar; negativa retira).
+            somar: `True` soma `quantidade` à já validada em vez de a
+                substituir.
+            lote: lote do artigo (campo "lot" da linha), para artigos com lote.
+            linha: número da linha no documento, quando o mesmo artigo
+                aparece em várias linhas.
 
         Returns:
             Objeto com "linhas" e "documento", mesmo formato de
             listar_linhas_validacao_documento, já atualizado.
+
+        Erros:
+            `ValueError` se `quantidade` for negativa sem `somar`. 422 se o
+            artigo não estiver no documento.
         """
+        if quantidade < 0 and not somar:
+            raise ValueError(
+                f"quantidade={quantidade!r} é negativa; para retirar a uma validação "
+                "existente usa somar=True, para limpar usa remover_validacao_linha_documento."
+            )
+        texto = _texto_quantidade(quantidade)
+        corpo: dict[str, Any] = {
+            "type": tipo,
+            "id": id_artigo,
+            "qty": f"+{texto}" if somar and quantidade >= 0 else texto,
+        }
+        if lote is not None:
+            corpo["lot"] = lote
+        if linha is not None:
+            corpo["line"] = linha
         response = await client.post(
             f"/sales/document-validations/{numero}/lines",
             params={"types": tipo},
-            json={"type": tipo, "id": id_artigo, "qty": str(quantidade)},
+            json=corpo,
         )
         dados = (response or {}).get("data", {})
         return {"linhas": dados.get("lines", []), "documento": dados.get("document", {})}
 
     @mcp.tool()
     async def remover_validacao_linha_documento(
-        numero: int, tipo: str, id_artigo: str
+        numero: int,
+        tipo: str,
+        id_artigo: str | None = None,
+        lote: str | None = None,
+        linha: int | None = None,
     ) -> dict[str, Any]:
         """Limpa a validação de picking de uma linha de um documento de
         venda, voltando "qty_read"/"qty_real_read" a 0 (`DELETE
@@ -1867,16 +2064,25 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             tipo: código do tipo de documento (ex. "FT").
             id_artigo: código do artigo cuja validação queres limpar
                 (campo "id" da linha em
-                `listar_linhas_validacao_documento`).
+                `listar_linhas_validacao_documento`); obrigatório sem `linha`.
+            lote: lote do artigo (campo "lot" da linha), para artigos com lote.
+            linha: número da linha no documento; alternativa a `id_artigo`.
 
         Returns:
             Objeto com "linhas" e "documento", mesmo formato de
             listar_linhas_validacao_documento, já atualizado.
+
+        Erros:
+            `ValueError` sem `id_artigo` nem `linha`.
         """
+        if id_artigo is None and linha is None:
+            raise ValueError("Indica id_artigo ou linha da validação a limpar.")
+        opcionais = {"id": id_artigo, "lot": lote, "line": linha}
+        corpo: dict[str, Any] = {"type": tipo, **{k: v for k, v in opcionais.items() if v is not None}}
         response = await client.delete(
             f"/sales/document-validations/{numero}/lines",
             params={"types": tipo},
-            json={"type": tipo, "id": id_artigo},
+            json=corpo,
         )
         dados = (response or {}).get("data", {})
         return {"linhas": dados.get("lines", []), "documento": dados.get("document", {})}
@@ -2012,6 +2218,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_cliente: int | None = None,
         data_inicio: str | None = None,
         data_fim: str | None = None,
+        debito_credito: Literal["D", "C"] | None = None,
+        descricao: str | None = None,
         ordenar: str | None = None,
         limit: int | None = None,
         page: int | None = None,
@@ -2029,6 +2237,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 `procurar_clientes`).
             data_inicio: só lançamentos a partir desta data, "AAAA-MM-DD".
             data_fim: só lançamentos até esta data, "AAAA-MM-DD".
+            debito_credito: "D" só débitos; "C" só créditos.
+            descricao: texto contido na descrição do lançamento.
             ordenar: campo de ordenação, com "-" à frente para descendente (ex.
                 "-date").
             limit: máximo de lançamentos por página (omissão 50, máximo 250).
@@ -2046,6 +2256,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "filter[customer_id][eq]": None if id_cliente is None else str(id_cliente),
             "filter[date][gte]": data_inicio,
             "filter[date][lte]": data_fim,
+            "filter[debit_credit][eq]": debito_credito,
+            "filter[description][ct]": descricao,
             "sort": ordenar,
             "limit": limit,
             "page": page,

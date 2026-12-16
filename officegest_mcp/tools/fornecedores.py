@@ -16,6 +16,7 @@ from ._shared import (
 )
 from ..errors import OfficegestNotFoundError
 from ..models.entidades import Fornecedor, FornecedorNovo
+from ._shared import acrescentar_filtros, parametros_pagina
 
 
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
@@ -24,10 +25,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         nome: str | None = None,
         nif: str | None = None,
         ativo: bool | None = None,
+        pesquisa: str | None = None,
+        filtros: dict[str, dict[str, Any]] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
-        """Pesquisa fornecedores por nome, NIF ou estado, com paginação
+        """Pesquisa fornecedores por nome, NIF, estado ou outros campos, com paginação
         (`GET /entities/suppliers`). Fornecedores são uma tabela separada
         de clientes: para clientes, usa `procurar_clientes`. Para o que
         devemos a cada fornecedor, usa `relatorio_maiores_credores`.
@@ -40,6 +43,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 dele.
             ativo: True = só ativos; False = só inativos; omitido =
                 todos (a API não exclui os inativos por omissão).
+            pesquisa: texto livre (contém) no nome, NIF, email e telefones.
+            filtros: {campo: {operador: valor}}, ex. `{"city": {"ct":
+                "Leiria"}}`. Texto (name, address, city, postal_code,
+                tax_id, phone, mobile_phone, email, notes): eq, like, ct
+                (contém), sw, ew. id, classification_code: eq, gt, gte, lt,
+                lte, in (lista). active, is_service_provider: eq.
+                created_at/updated_at: eq, gte, lte.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -47,6 +57,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             {"fornecedores": [{"id", "name", "tax_id", "address", "city",
             "postal_code", "country_code", "active", "entity_type" ("F"),
             "is_service_provider"}], "pagina", "por_pagina", "tem_mais"}.
+
+        Erros:
+            422 se um campo ou operador de `filtros` não for aceite.
         """
         params: dict[str, Any] = {}
         if nome is not None:
@@ -56,6 +69,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["filter[tax_id][eq]"] = nif
         if ativo is not None:
             params["active"] = ativo
+        if pesquisa is not None:
+            params["search"] = pesquisa
+        acrescentar_filtros(params, filtros)
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -220,6 +236,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_moradas_fornecedor(
         id_fornecedor: int,
+        filtros: dict[str, dict[str, Any]] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -230,6 +247,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_fornecedor: ID interno do fornecedor (ver
                 `procurar_fornecedores`).
+            filtros: {campo: {operador: valor}}, com os campos e operadores
+                de `listar_moradas_cliente`, ex. `{"city": {"eq": "Porto"}}`.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -240,10 +259,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "por_pagina", "tem_mais"}.
         """
         params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        acrescentar_filtros(params, filtros)
+        params.update(parametros_pagina(limit, page))
 
         response = await client.get(
             f"/entities/suppliers/{id_fornecedor}/addresses", params=params
@@ -373,7 +390,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_contactos_fornecedor(id_fornecedor: int) -> dict[str, Any]:
+    async def listar_contactos_fornecedor(
+        id_fornecedor: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Contactos associados a um fornecedor (`GET
         /entities/suppliers/{id}/contacts`). Pode vir vazio; os campos de
         cada contacto não estão documentados.
@@ -381,16 +402,31 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_fornecedor: ID interno do fornecedor (ver
                 `procurar_fornecedores`).
+            limit: máximo de resultados por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
             {"contactos": lista de contactos, tal como devolvidos pela
-            API}.
+            API, "pagina", "por_pagina", "tem_mais"}.
         """
-        response = await client.get(f"/entities/suppliers/{id_fornecedor}/contacts")
-        return {"contactos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/suppliers/{id_fornecedor}/contacts",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "contactos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_campos_extra_fornecedor(id_fornecedor: int) -> dict[str, Any]:
+    async def listar_campos_extra_fornecedor(
+        id_fornecedor: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Campos extra (personalizados) configurados para fornecedores,
         com o valor de cada um para este fornecedor (`GET
         /entities/suppliers/{id}/extra-fields`). Equivalente a
@@ -399,13 +435,25 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_fornecedor: ID interno do fornecedor (ver
                 `procurar_fornecedores`).
+            limit: máximo de campos por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
             {"campos": lista, no formato de
-            `listar_campos_extra_cliente`}.
+            `listar_campos_extra_cliente`, "pagina", "por_pagina",
+            "tem_mais"}.
         """
-        response = await client.get(f"/entities/suppliers/{id_fornecedor}/extra-fields")
-        return {"campos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/suppliers/{id_fornecedor}/extra-fields",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "campos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     async def eliminar_fornecedor(id_fornecedor: int, confirm: bool = False) -> dict[str, Any]:
         """**ELIMINA PERMANENTEMENTE** um fornecedor (`DELETE

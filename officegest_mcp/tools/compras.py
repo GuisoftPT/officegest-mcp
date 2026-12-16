@@ -5,7 +5,6 @@ linhas pendentes e tabelas de apoio. As escritas simulam por omissão.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
@@ -16,6 +15,8 @@ from ..client import OfficegestClient
 from ..errors import OfficegestNotFoundError
 from . import _agregados as agregados
 from ._shared import (
+    aviso_linhas_criadas,
+    distinguir_linhas_repetidas,
     acrescentar_dias_atraso,
     mesclar_extra,
     nao_encontrado,
@@ -59,33 +60,18 @@ def _como_numero(valor: Decimal) -> int | float:
     return int(valor) if valor == valor.to_integral_value() else float(valor)
 
 
-def _juntar_linhas_identicas(linhas: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    """Converte `quantity`/`sellingprice` em números e junta numa só as
-    linhas com todos os campos iguais exceto a quantidade, somando-a: a API
-    descarta em silêncio linhas 100% idênticas no mesmo pedido. Devolve as
-    linhas e quantas foram juntadas a outras."""
-    resultado: list[dict[str, Any]] = []
-    por_chave: dict[str, dict[str, Any]] = {}
+def _preparar_linhas(linhas: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Converte `quantity`/`sellingprice` em números e mantém as linhas
+    repetidas (`distinguir_linhas_repetidas`). Devolve as linhas e o aviso
+    para a resposta."""
+    convertidas: list[dict[str, Any]] = []
     for indice, original in enumerate(linhas, start=1):
         linha = dict(original)
         for campo in ("quantity", "sellingprice"):
             if linha.get(campo) is not None:
                 linha[campo] = _como_numero(_numero_linha(linha[campo], campo, indice))
-        if linha.get("quantity") is None:
-            resultado.append(linha)  # a API recusa-a com 422; não se junta
-            continue
-        chave = json.dumps(
-            {k: v for k, v in linha.items() if k != "quantity"}, sort_keys=True, default=str
-        )
-        existente = por_chave.get(chave)
-        if existente is None:
-            por_chave[chave] = linha
-            resultado.append(linha)
-        else:
-            existente["quantity"] = _como_numero(
-                Decimal(str(existente["quantity"])) + Decimal(str(linha["quantity"]))
-            )
-    return resultado, len(linhas) - len(resultado)
+        convertidas.append(linha)
+    return distinguir_linhas_repetidas(convertidas)
 
 
 def _total_sem_iva(linhas: list[dict[str, Any]]) -> float:
@@ -135,12 +121,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         `confirm=True`.
 
         Para confirmar o documento criado, usa `relatorio_documentos_compra`
-        com o fornecedor e o período (o `numero_documento_fornecedor` vem em
-        "supplier_reference"). Um `numero_documento_fornecedor` já usado para
-        o mesmo fornecedor é recusado pela API (`409`).
+        (o `numero_documento_fornecedor` vem em "supplier_reference"); um
+        número já usado para o mesmo fornecedor dá `409`.
 
-        A API descarta em silêncio linhas 100% idênticas: a tool junta as que
-        só diferem na quantidade, somando-a, antes de simular e de enviar.
+        Linhas repetidas mantêm-se: a repetição segue com desconto 0
+        explícito, para a API não a descartar.
 
         Num documento que segue outro (ex. "FAF" de uma "GRF"), cada linha leva
         `number_ori`, `type_ori` e `line_ori` ("number", "type" e "line" de
@@ -170,17 +155,17 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Returns:
             Simulação: "simulacao", "aviso", "pedido",
-            "total_estimado_sem_iva" e "linhas_juntas" (quantas linhas foram
-            somadas a outra igual). Com `confirm=True`: {"numero_documento",
-            "documento" (cabeçalho com totais com e sem IVA), "linhas" (linhas
-            criadas)}.
+            "total_estimado_sem_iva". Com `confirm=True`:
+            "numero_documento", "documento" (totais com e sem IVA), "linhas"
+            ("linenumber" identifica cada uma) e "aviso_linhas" se a API
+            criou menos linhas. Nos dois, "linhas_repetidas" se houve.
 
         Erros:
             422 se faltar um campo obrigatório em `linhas`, ou se `tipo`
             não for um código de documento de compra válido/criável.
             ValueError se uma quantidade ou um preço não for um número.
         """
-        linhas_envio, juntadas = _juntar_linhas_identicas(linhas)
+        linhas_envio, repetidas = _preparar_linhas(linhas)
         dados: dict[str, Any] = {
             "idcustomer": id_fornecedor,
             "numberonsupplier": numero_documento_fornecedor,
@@ -194,7 +179,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 f"do fornecedor {id_fornecedor}",
                 "POST", f"/purchases/documents/{tipo}", dados,
                 total_estimado_sem_iva=_total_sem_iva(linhas_envio),
-                linhas_juntas=juntadas,
+                **repetidas,
             )
 
         response = await client.post(f"/purchases/documents/{tipo}", json=dados)
@@ -203,6 +188,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "numero_documento": data.get("document_number"),
             "documento": data.get("document"),
             "linhas": data.get("lines"),
+            **repetidas,
+            **aviso_linhas_criadas(len(linhas_envio), data.get("lines")),
         }
 
     @mcp.tool()
@@ -224,9 +211,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         total estimado sem IVA; mostra-o ao utilizador e só depois repete com
         `confirm=True`.
 
-        A API descarta em silêncio linhas 100% idênticas no mesmo pedido: a
-        tool junta numa só as linhas com todos os campos iguais exceto a
-        quantidade, somando-a, antes de simular e de enviar.
+        As linhas repetidas mantêm-se, como em `criar_documento_compra`.
 
         Args:
             id_fornecedor: ID interno do fornecedor (ver
@@ -243,16 +228,17 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Returns:
             Simulação: "simulacao", "aviso", "pedido",
-            "total_estimado_sem_iva" e "linhas_juntas". Com `confirm=True`:
-            {"numero_rascunho", "rascunho" (cabeçalho, já com nome e morada do
-            fornecedor), "linhas"}.
+            "total_estimado_sem_iva" e "linhas_repetidas" (se houve). Com
+            `confirm=True`: {"numero_rascunho", "rascunho" (cabeçalho, já com
+            nome e morada do fornecedor), "linhas"}, mais "linhas_repetidas"
+            e "aviso_linhas" como em `criar_documento_compra`.
 
         Erros:
             422 se faltar um campo obrigatório, ou se `tipo` não for
             válido. ValueError se uma quantidade ou um preço não for um
             número.
         """
-        linhas_envio, juntadas = _juntar_linhas_identicas(linhas)
+        linhas_envio, repetidas = _preparar_linhas(linhas)
         dados: dict[str, Any] = {
             "idsupplier": id_fornecedor,
             "numberonsupplier": numero_documento_fornecedor,
@@ -266,7 +252,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 f"do fornecedor {id_fornecedor}",
                 "POST", f"/purchases/drafts/{tipo}", dados,
                 total_estimado_sem_iva=_total_sem_iva(linhas_envio),
-                linhas_juntas=juntadas,
+                **repetidas,
             )
 
         response = await client.post(f"/purchases/drafts/{tipo}", json=dados)
@@ -275,6 +261,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "numero_rascunho": data.get("draft_number"),
             "rascunho": data.get("draft"),
             "linhas": data.get("lines"),
+            **repetidas,
+            **aviso_linhas_criadas(len(linhas_envio), data.get("lines")),
         }
 
     @mcp.tool()
@@ -282,6 +270,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         tipo: str,
         id_fornecedor: int,
         id_armazem: int,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        codigo_barras: str | None = None,
+        limit: int | None = None,
+        page: int | None = None,
     ) -> dict[str, Any]:
         """Linhas de documentos de compra já criados, de um fornecedor,
         armazém e tipo, com quantidade ainda por entregar/processar
@@ -303,21 +296,35 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_fornecedor: ID interno do fornecedor (ver
                 `procurar_fornecedores`).
             id_armazem: ID do armazém (ver `listar_armazens`).
+            data_inicio: só documentos desde esta data, "AAAA-MM-DD".
+            data_fim: só documentos até esta data, "AAAA-MM-DD".
+            codigo_barras: só linhas do artigo com este código de barras.
+            limit: linhas por página; omitido, a lista completa.
+            page: número da página, a partir de 1 (com `limit`).
 
         Returns:
             {"linhas_pendentes": [{"number" (número do documento
             original), "type", "documentnumber", "line" (número da linha
             original), "document_date", "article_code", "description",
             "quantity_to_deliver", "quantity", "sellingprice" (sem IVA),
-            "vatid", "discount"}]}. Sem paginação: vem a lista completa.
+            "vatid", "discount"}]}. Sem `limit`, vem a lista completa.
 
         Erros:
             422 se o fornecedor ou o armazém não existirem.
         """
-        response = await client.post(
-            f"/purchases/documents/{tipo}/pending-lines",
-            json={"idcustomer": str(id_fornecedor), "warehouse": str(id_armazem)},
-        )
+        corpo: dict[str, Any] = {"idcustomer": str(id_fornecedor), "warehouse": str(id_armazem)}
+        if data_inicio is not None:
+            validar_data_iso(data_inicio, "data_inicio")
+            corpo["start_date"] = data_inicio
+        if data_fim is not None:
+            validar_data_iso(data_fim, "data_fim")
+            corpo["end_date"] = data_fim
+        if codigo_barras is not None:
+            corpo["article_barcode"] = codigo_barras
+        if limit is not None:
+            corpo["page_size"] = limit
+            corpo["page_number"] = page or 1
+        response = await client.post(f"/purchases/documents/{tipo}/pending-lines", json=corpo)
         return {"linhas_pendentes": response.get("data", [])}
 
     @mcp.tool()
@@ -412,6 +419,26 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["page"] = page
         return params
 
+    def _filtros_extra_compras(
+        params: dict[str, Any],
+        serie: int | None = None,
+        id_colaborador: int | None = None,
+        matricula: str | None = None,
+        nif: str | None = None,
+        referencia: str | None = None,
+    ) -> dict[str, Any]:
+        # Filtros confirmados na API, todos no formato filter[campo].
+        for chave, valor in (
+            ("serie", serie),
+            ("employee_code", id_colaborador),
+            ("plate", matricula),
+            ("supplier_tax_id", nif),
+            ("document_number", referencia),
+        ):
+            if valor is not None:
+                params[f"filter[{chave}]"] = valor
+        return params
+
     async def _lista_paginada(endpoint: str, params: dict[str, Any]) -> tuple[list[Any], dict[str, Any]]:
         try:
             response = await client.get(endpoint, params=params)
@@ -433,7 +460,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_fornecedor: int | None = None,
         nif: str | None = None,
         referencia: str | None = None,
+        serie: int | None = None,
+        id_colaborador: int | None = None,
+        matricula: str | None = None,
         incluir_anulados: bool = False,
+        ordenar_por: Literal["date", "document_number", "supplier_id", "serie"] | None = None,
+        descendente: bool = False,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -463,8 +495,16 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             nif: só documentos com este NIF de fornecedor.
             referencia: só o documento com esta referência, tal como vem em
                 "document_number" (ex. "FAF 2026/15").
+            serie: só documentos desta série (campo "serie").
+            id_colaborador: só documentos lançados por este colaborador
+                (campo "employee_code").
+            matricula: só documentos ligados a esta viatura.
             incluir_anulados: `True` inclui os documentos anulados (omissão:
                 ficam de fora).
+            ordenar_por: campo de ordenação: "date", "document_number",
+                "supplier_id" ou "serie"; omitido, a ordem da API.
+            descendente: `True` ordena do maior para o menor (com
+                `ordenar_por`).
             limit: documentos por página (50 por omissão, até 250).
             page: número da página, a partir de 1.
 
@@ -485,10 +525,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         params = _filtros_lista_compras(
             data_inicio, data_fim, tipos_documento, id_fornecedor, incluir_anulados, limit, page
         )
-        if nif is not None:
-            params["filter[supplier_tax_id]"] = nif
-        if referencia is not None:
-            params["filter[document_number]"] = referencia
+        _filtros_extra_compras(params, serie, id_colaborador, matricula, nif, referencia)
+        if ordenar_por is not None:
+            params["order"] = ordenar_por
+            params["sorder"] = "DESC" if descendente else "ASC"
         documentos, meta = await _lista_paginada("/purchases/reports/documents", params)
         return {
             "documentos": documentos,
@@ -504,6 +544,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         tipos_documento: list[str] | None = None,
         id_fornecedor: int | None = None,
         artigos: list[str] | None = None,
+        nif: str | None = None,
+        referencia: str | None = None,
+        serie: int | None = None,
+        id_colaborador: int | None = None,
+        matricula: str | None = None,
         incluir_anulados: bool = False,
         limit: int | None = None,
         page: int | None = None,
@@ -527,6 +572,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_fornecedor: só linhas de documentos deste fornecedor (ID
                 interno).
             artigos: só linhas destes artigos (referências).
+            nif: só linhas de documentos com este NIF de fornecedor.
+            referencia: só as linhas do documento com esta referência (ex.
+                "FAF 2026/15"; campo "document_number").
+            serie: só linhas de documentos desta série.
+            id_colaborador: só linhas de documentos lançados por este
+                colaborador (código do colaborador).
+            matricula: só linhas de documentos ligados a esta viatura.
             incluir_anulados: `True` inclui as linhas de documentos anulados
                 (omissão: ficam de fora).
             limit: linhas por página (50 por omissão, até 250).
@@ -550,6 +602,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         )
         if artigos:
             params["filter[articles][]"] = artigos
+        _filtros_extra_compras(params, serie, id_colaborador, matricula, nif, referencia)
         linhas, meta = await _lista_paginada("/purchases/reports/articles-by-document", params)
         return {
             "linhas": linhas,
@@ -596,6 +649,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         artigos: list[str] | None = None,
         marca: str | None = None,
         tipo_artigo: Literal["servicos", "produtos"] | None = None,
+        nif: str | None = None,
+        serie: int | None = None,
+        id_colaborador: int | None = None,
         so_conta_corrente: bool | None = True,
         incluir_anulados: bool = False,
         ordenar_por: Literal["total", "quantidade"] = "total",
@@ -632,6 +688,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             marca: só artigos desta marca de artigo, pelo nome ou pelo ID.
             tipo_artigo: "servicos" só artigos do tipo serviço; "produtos"
                 só artigos normais.
+            nif: só documentos com este NIF de fornecedor.
+            serie: só documentos desta série.
+            id_colaborador: só documentos lançados por este colaborador.
             so_conta_corrente: `True` (omissão) só documentos que atualizam
                 conta corrente; `False` só os que não atualizam (guias,
                 movimentos de stock); `None` todos.
@@ -654,6 +713,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             raise ValueError("limit tem de estar entre 1 e 250.")
         params = _filtros_relatorio_compras(data_inicio, data_fim, id_fornecedor, so_conta_corrente, None)
         params["group_by"] = agrupar_por
+        _filtros_extra_compras(params, serie, id_colaborador, nif=nif)
         if not incluir_anulados:
             params["filter[canceled]"] = "F"
         if tipos_documento:
@@ -684,6 +744,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         data_inicio: str | None = None,
         data_fim: str | None = None,
         id_fornecedor: int | None = None,
+        nif: str | None = None,
+        serie: int | None = None,
+        id_colaborador: int | None = None,
         so_conta_corrente: bool | None = None,
         limit: int | None = None,
     ) -> dict[str, Any]:
@@ -710,6 +773,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 mês corrente até hoje.
             data_fim: data máxima do documento, "AAAA-MM-DD".
             id_fornecedor: só documentos deste fornecedor (ID interno).
+            nif: só documentos com este NIF de fornecedor.
+            serie: só documentos desta série.
+            id_colaborador: só documentos lançados por este colaborador.
             so_conta_corrente: `True` só documentos que atualizam conta
                 corrente; `False` só os que não atualizam.
             limit: máximo de grupos; omitido, todos.
@@ -722,6 +788,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """
         params = _filtros_relatorio_compras(data_inicio, data_fim, id_fornecedor, so_conta_corrente, limit)
         params["group_by"] = agrupar_por
+        _filtros_extra_compras(params, serie, id_colaborador, nif=nif)
         grupos = await obter_rota_recente(client, "/purchases/reports/documents/groups", params)
         return {"grupos": grupos, "truncado": limit is not None and len(grupos) >= limit}
 

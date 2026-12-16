@@ -44,6 +44,10 @@ class Config:
     toolsets: frozenset[str] | None = None
     # `OFFICEGEST_READ_ONLY`: só regista tools de leitura.
     read_only: bool = False
+    # `OFFICEGEST_RETRY_WRITES=false`: uma escrita recusada com 401 ou 429
+    # devolve o erro em vez de se repetir (o 401 renova o token na mesma,
+    # para os pedidos seguintes). As leituras repetem-se sempre.
+    retry_writes: bool = True
 
     @property
     def uses_static_token(self) -> bool:
@@ -115,4 +119,6 @@ def load_config() -> Config:
         allow_delete=allow_delete,
         toolsets=toolsets,
         read_only=(os.getenv("OFFICEGEST_READ_ONLY") or "").strip().lower() in ("1", "true", "yes"),
+        retry_writes=(os.getenv("OFFICEGEST_RETRY_WRITES") or "true").strip().lower()
+        in ("1", "true", "yes"),
     )

@@ -14700,5 +14700,232 @@
     "command": "<comando cifrado gerado pela sede>"
    }
   }
+ },
+ "GET /entities/customers/{customer}/contacts": {
+  "area": "Clientes",
+  "descricao": "Lista os contactos (telefones, emails, sites, redes sociais) de um cliente.",
+  "explicacao": "Lista, paginada, só os contactos do cliente indicado: tipo, valor (os telefones vêm como +351.211000000), descrição, se é o principal do tipo (preferential), a morada a que pertence (address_id) e os usos (faturação, comercial, técnico, WhatsApp, envio de documentos). Responde 404 se o cliente não existir.",
+  "obrigatorios": [
+   {
+    "nome": "customer",
+    "onde": "caminho",
+    "descricao": "ID interno do cliente."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "filter[contact_type]",
+    "descricao": "Só contactos deste tipo (ex. email)."
+   },
+   {
+    "nome": "filter[contact]",
+    "descricao": "Filtra pelo valor do contacto."
+   },
+   {
+    "nome": "filter[description]",
+    "descricao": "Filtra pela descrição."
+   },
+   {
+    "nome": "filter[preferential]",
+    "descricao": "Só os principais (1) ou os outros (0)."
+   },
+   {
+    "nome": "sort",
+    "descricao": "id, contact_type, description, contact ou address_id; - antes para descendente."
+   },
+   {
+    "nome": "limit",
+    "descricao": "Contactos por página (omissão 50, máximo 250)."
+   },
+   {
+    "nome": "page",
+    "descricao": "Página, a partir de 1."
+   }
+  ],
+  "exemplo": null
+ },
+ "POST /entities/customers/{customer}/contacts": {
+  "area": "Clientes",
+  "descricao": "Acrescenta um contacto (telefone, email, site ou rede social) a um cliente.",
+  "explicacao": "Cria um contacto do cliente indicado. O valor vai no campo do tipo: phone_prefix e phone para telefones, email, website ou social. A API não tem forma de apagar contactos. A resposta não traz o id do contacto criado: leia-o depois na lista de contactos do cliente. Devolve 422 se o tipo ou o valor forem inválidos.",
+  "obrigatorios": [
+   {
+    "nome": "customer",
+    "onde": "caminho",
+    "descricao": "ID interno do cliente."
+   },
+   {
+    "nome": "contact_type",
+    "onde": "corpo",
+    "descricao": "phone, mobile, fax, email, website, linkedin, facebook, instagram, twitter ou youtube."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "phone_prefix",
+    "descricao": "Indicativo do país sem +. Obrigatório em phone, mobile e fax."
+   },
+   {
+    "nome": "phone",
+    "descricao": "Número. Obrigatório em phone, mobile e fax."
+   },
+   {
+    "nome": "email",
+    "descricao": "Endereço de email. Obrigatório em email."
+   },
+   {
+    "nome": "website",
+    "descricao": "Endereço do site. Obrigatório em website."
+   },
+   {
+    "nome": "social",
+    "descricao": "Perfil ou endereço da rede social. Obrigatório nas redes sociais."
+   },
+   {
+    "nome": "description",
+    "descricao": "Descrição livre."
+   },
+   {
+    "nome": "address_id",
+    "descricao": "Morada do cliente a que o contacto pertence; sem ele, é um contacto do cliente."
+   },
+   {
+    "nome": "is_billing",
+    "descricao": "1 se o contacto é usado na faturação."
+   },
+   {
+    "nome": "is_commercial",
+    "descricao": "1 se é o contacto comercial."
+   },
+   {
+    "nome": "is_technical",
+    "descricao": "1 se é o contacto técnico."
+   },
+   {
+    "nome": "is_whatsapp",
+    "descricao": "1 se o telemóvel tem WhatsApp."
+   },
+   {
+    "nome": "send_email",
+    "descricao": "1 para enviar os documentos para este email."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "contact_type": "email",
+    "email": "exemplo@example.com",
+    "description": "Contabilidade",
+    "send_email": 1
+   }
+  }
+ },
+ "POST /entities/customers/{customer}/contacts/set-main": {
+  "area": "Clientes",
+  "descricao": "Torna um contacto o principal do seu tipo (email, telefone ou telemóvel).",
+  "explicacao": "Marca o contacto indicado como o principal do seu tipo no cliente; o anterior deixa de o ser. Só para email, phone e mobile (outros tipos dão 422). Um contacto inexistente ou de outro cliente dá 403.",
+  "obrigatorios": [
+   {
+    "nome": "customer",
+    "onde": "caminho",
+    "descricao": "ID interno do cliente."
+   },
+   {
+    "nome": "contact_id",
+    "onde": "corpo",
+    "descricao": "ID do contacto, da lista de contactos do cliente."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "address_id",
+    "descricao": "Morada do cliente a que o contacto pertence, se for de uma morada."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "contact_id": 123
+   }
+  }
+ },
+ "POST /entities/customers/{customer}/contacts/update": {
+  "area": "Clientes",
+  "descricao": "Altera um contacto de um cliente.",
+  "explicacao": "Substitui o contacto inteiro: envie sempre o tipo, o valor, a descrição e os usos que quer manter, porque o que não for enviado é apagado. Um contacto de outro cliente é recusado com 403; dados inválidos dão 422.",
+  "obrigatorios": [
+   {
+    "nome": "customer",
+    "onde": "caminho",
+    "descricao": "ID interno do cliente."
+   },
+   {
+    "nome": "contact_id",
+    "onde": "corpo",
+    "descricao": "ID do contacto, da lista de contactos do cliente."
+   },
+   {
+    "nome": "contact_type",
+    "onde": "corpo",
+    "descricao": "phone, mobile, fax, email, website, linkedin, facebook, instagram, twitter ou youtube."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "phone_prefix",
+    "descricao": "Indicativo do país sem +. Obrigatório em phone, mobile e fax."
+   },
+   {
+    "nome": "phone",
+    "descricao": "Número. Obrigatório em phone, mobile e fax."
+   },
+   {
+    "nome": "email",
+    "descricao": "Endereço de email. Obrigatório em email."
+   },
+   {
+    "nome": "website",
+    "descricao": "Endereço do site. Obrigatório em website."
+   },
+   {
+    "nome": "social",
+    "descricao": "Perfil ou endereço da rede social. Obrigatório nas redes sociais."
+   },
+   {
+    "nome": "description",
+    "descricao": "Descrição livre."
+   },
+   {
+    "nome": "address_id",
+    "descricao": "Morada do cliente a que o contacto pertence; sem ele, é um contacto do cliente."
+   },
+   {
+    "nome": "is_billing",
+    "descricao": "1 se o contacto é usado na faturação."
+   },
+   {
+    "nome": "is_commercial",
+    "descricao": "1 se é o contacto comercial."
+   },
+   {
+    "nome": "is_technical",
+    "descricao": "1 se é o contacto técnico."
+   },
+   {
+    "nome": "is_whatsapp",
+    "descricao": "1 se o telemóvel tem WhatsApp."
+   },
+   {
+    "nome": "send_email",
+    "descricao": "1 para enviar os documentos para este email."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "contact_id": 123,
+    "contact_type": "phone",
+    "phone_prefix": "351",
+    "phone": "211000000",
+    "description": "Geral"
+   }
+  }
  }
 }

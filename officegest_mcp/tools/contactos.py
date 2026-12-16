@@ -4,19 +4,22 @@ associados a uma ou mais entidades.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 
 from ..client import OfficegestClient
 from ._shared import mesclar_extra
 from ..errors import OfficegestNotFoundError
+from ._shared import parametros_pagina
 
 
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def procurar_contactos(
         nome: str | None = None,
+        email: str | None = None,
+        nif: str | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -31,6 +34,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             nome: filtra por nome; correspondência EXATA (uma parte do
                 nome não encontra nada), ao contrário das outras
                 entidades.
+            email: email do contacto, exato.
+            nif: NIF do contacto (campo "taxid"), exato.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -42,7 +47,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """
         params: dict[str, Any] = {}
         if nome is not None:
-            params["name"] = nome
+            params["filter[name]"] = nome
+        if email is not None:
+            params["filter[email]"] = email
+        if nif is not None:
+            params["filter[taxid]"] = nif
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -98,18 +107,20 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         cliente, fornecedor ou prospect, usa depois `associar_contacto`.
 
         Args:
-            nome: nome do contacto.
+            nome: nome do contacto, com pelo menos 4 caracteres.
             extra: campos opcionais, com os nomes próprios deste recurso:
-                "address", "city", "zipcode", "country" (texto simples),
-                "phone1", "phone2", "mobilephone", "email", "email2",
-                "email3", "taxid", "profession_id". "taxid" não é
-                validado (aceita NIF inválido): confirma-o antes.
+                "address", "city", "zipcode", "country" (código, até 3
+                caracteres), "phone1", "phone2", "mobilephone" (formato
+                "+351.912345678"), "email", "email2", "email3", "taxid",
+                "profession_id". "taxid" não é validado (aceita NIF
+                inválido): confirma-o antes.
 
         Returns:
             O contacto criado, incluindo o "id" atribuído.
 
         Erros:
-            422 se `nome` faltar.
+            422 se `nome` faltar ou tiver menos de 4 caracteres, ou se um
+            telefone não seguir o formato "+351.912345678".
         """
         dados: dict[str, Any] = {"name": nome}
         mesclar_extra(dados, extra)
@@ -155,7 +166,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def associar_contacto(
         id_contacto: int,
-        tipo_entidade: str,
+        tipo_entidade: Literal["C", "F", "P", "R"],
         id_entidade: int,
         predefinido: bool = False,
         extra: dict[str, Any] | None = None,
@@ -167,12 +178,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_contacto: ID interno do contacto (campo "id" de
                 `procurar_contactos`).
-            tipo_entidade: tipo da entidade: "C" = Cliente (valor
-                garantido; mesmo vocabulário de `criar_anexo`). "F"
-                (Fornecedor) e "P" (Prospect) são prováveis, mas não
-                garantidos.
+            tipo_entidade: "C" cliente, "F" fornecedor, "P" prospect ou "R"
+                comercial.
             id_entidade: ID interno da entidade do tipo indicado (ex.
-                campo "id" de `procurar_clientes` para "C").
+                campo "id" de `procurar_clientes` para "C",
+                `procurar_comerciais` para "R").
             predefinido: True marca esta associação como a predefinida
                 (campo "is_default"); omissão False.
             extra: campos opcionais da associação, com os nomes da API
@@ -209,7 +219,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_entidades_contacto(id_contacto: int) -> dict[str, Any]:
+    async def listar_entidades_contacto(
+        id_contacto: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista as entidades (clientes, fornecedores, etc.) a que um
         contacto está associado (`GET /entities/contacts/{id}/entities`);
         o mesmo conteúdo do campo "entities" de `obter_contacto`. Para
@@ -218,17 +232,33 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_contacto: ID interno do contacto (campo "id" de
                 `procurar_contactos`).
+            limit: máximo de resultados por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
             "entidades": lista de {"entity_id", "entity_type" (ex. "C"
             = Cliente), "role_id", "department", "extension",
-            "observations", "is_default"}.
+            "observations", "is_default"}; "pagina", "por_pagina",
+            "tem_mais".
         """
-        response = await client.get(f"/entities/contacts/{id_contacto}/entities")
-        return {"entidades": response.get("data", [])}
+        response = await client.get(
+            f"/entities/contacts/{id_contacto}/entities",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "entidades": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_contactos_relacionados(id_contacto: int) -> dict[str, Any]:
+    async def listar_contactos_relacionados(
+        id_contacto: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista outros contactos relacionados com este contacto (`GET
         /entities/contacts/{id}/contacts`). O significado exato da
         relação não está documentado e a lista costuma vir vazia. Para
@@ -238,15 +268,31 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_contacto: ID interno do contacto (campo "id" de
                 `procurar_contactos`).
+            limit: máximo de resultados por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
-            "relacionados": lista de contactos (pode vir vazia).
+            "relacionados": lista de contactos (pode vir vazia); "pagina",
+            "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/entities/contacts/{id_contacto}/contacts")
-        return {"relacionados": response.get("data", [])}
+        response = await client.get(
+            f"/entities/contacts/{id_contacto}/contacts",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "relacionados": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_campos_extra_contacto(id_contacto: int) -> dict[str, Any]:
+    async def listar_campos_extra_contacto(
+        id_contacto: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os campos extra (personalizados) definidos para
         contactos, com o valor preenchido neste contacto (`GET
         /entities/contacts/{id}/extra-fields`).
@@ -254,9 +300,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_contacto: ID interno do contacto (campo "id" de
                 `procurar_contactos`).
+            limit: máximo de campos por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
-            "campos": lista no formato de `listar_campos_extra_cliente`.
+            "campos": lista no formato de `listar_campos_extra_cliente`;
+            "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/entities/contacts/{id_contacto}/extra-fields")
-        return {"campos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/contacts/{id_contacto}/extra-fields",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "campos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }

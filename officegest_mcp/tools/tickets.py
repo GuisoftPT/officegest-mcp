@@ -86,6 +86,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         data_fim: str | None = None,
         prazo_primeira_resposta_ate: str | None = None,
         prazo_resolucao_ate: str | None = None,
+        prazo_atualizacao_ate: str | None = None,
         ids_tickets: list[int] | None = None,
         ordenar: str | None = None,
         limit: int | None = None,
@@ -121,6 +122,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 HH:MM:SS".
             prazo_resolucao_ate: só tickets cujo prazo de resolução (SLA)
                 termina até este momento, "AAAA-MM-DD HH:MM:SS".
+            prazo_atualizacao_ate: só tickets cujo prazo da próxima
+                atualização de estado (SLA) termina até este momento,
+                "AAAA-MM-DD HH:MM:SS".
             ids_tickets: só estes tickets (IDs internos). Sozinho, devolve
                 todos de uma vez, sem paginação.
             ordenar: campo de ordenação; prefixo "-" para descendente (ex.
@@ -128,8 +132,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             limit: resultados por página (omissão 50, máximo 250).
             page: número da página, a partir de 1.
             extra: outros filtros por campo e operador (eq, neq, gt, gte,
-                lt, lte, like, in, nin), ex. `{"sla_next_update_due_at":
-                {"lte": "AAAA-MM-DD HH:MM:SS"}}`.
+                lt, lte, like, in, nin), ex. `{"assignee_id": {"neq": 5}}`.
 
         Returns:
             "tickets": lista com "id" (ID interno), "number" (número
@@ -161,13 +164,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             criacao["gte"] = data_inicio
         if data_fim is not None:
             validar_data_iso(data_fim, "data_fim")
-            criacao["lte"] = f"{data_fim} 23:59:59"
+            criacao["lte"] = data_fim
         if criacao:
             filtros["created_at"] = criacao
         if prazo_primeira_resposta_ate is not None:
             filtros["sla_first_reply_due_at"] = {"lte": prazo_primeira_resposta_ate}
         if prazo_resolucao_ate is not None:
             filtros["sla_resolution_due_at"] = {"lte": prazo_resolucao_ate}
+        if prazo_atualizacao_ate is not None:
+            filtros["sla_next_update_due_at"] = {"lte": prazo_atualizacao_ate}
         mesclar_extra(filtros, extra)
 
         ids = list(ids_tickets or [])

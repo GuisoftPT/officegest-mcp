@@ -127,7 +127,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
     @mcp.tool()
     async def enviar_email(
-        destinatario: str,
+        destinatario: str | list[str],
         assunto: str,
         conteudo: str,
         confirm: bool = False,
@@ -141,7 +141,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         `enviar_sms`, que dá 422 quando o envio falha.
 
         Args:
-            destinatario: endereço de email do destinatário.
+            destinatario: endereço de email do destinatário, ou lista de
+                endereços.
             assunto: assunto do email.
             conteudo: corpo do email.
             confirm: `False` (omissão) só simula; `True` envia o email.
@@ -152,19 +153,26 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             documentado).
 
         Erros:
-            422 se faltar um campo obrigatório.
+            `ValueError` se a lista de destinatários vier vazia. 422 se faltar um campo obrigatório.
         """
-        dados = {"to": destinatario, "subject": assunto, "content": conteudo}
+        destinatarios = [destinatario] if isinstance(destinatario, str) else list(destinatario)
+        if not destinatarios:
+            raise ValueError("Indica pelo menos um destinatário.")
+        dados: dict[str, Any] = {
+            "to": destinatario if isinstance(destinatario, str) else destinatarios,
+            "subject": assunto,
+            "content": conteudo,
+        }
         if not confirm:
             return simular_escrita(
-                f"enviar um email a {destinatario}", "POST", "/utils/send-email", dados
+                f"enviar um email a {', '.join(destinatarios)}", "POST", "/utils/send-email", dados
             )
         response = await client.post("/utils/send-email", json=dados)
-        audit.registar(
-            "enviar_email",
-            utilizador_id=client.user_id,
-            detalhe={"destinatario": _mascarar(destinatario), "caracteres": len(conteudo)},
-        )
+        detalhe: dict[str, Any] = {
+            "destinatario": ", ".join(_mascarar(d) for d in destinatarios),
+            "caracteres": len(conteudo),
+        }
+        audit.registar("enviar_email", utilizador_id=client.user_id, detalhe=detalhe)
         return (response or {}).get("data", {})
 
     @mcp.tool()
@@ -219,20 +227,29 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return {"novidades": response.get("data", [])}
 
     @mcp.tool()
-    async def listar_widgets_dashboard() -> dict[str, Any]:
+    async def listar_widgets_dashboard(id_colaborador: int | None = None) -> dict[str, Any]:
         """Catálogo de widgets disponíveis para o dashboard inicial da
         aplicação Officegest (`GET /dashboards/widgets`). Consulta-o
         antes de `atualizar_dashboard`, para usar ids válidos. Não
         devolve valores de negócio: para isso, usa as tools `resumo_*` e
         `relatorio_*`.
 
+        Args:
+            id_colaborador: ID do colaborador (ver
+                `procurar_colaboradores`) cujos módulos e privilégios
+                decidem o catálogo; omitido = o utilizador autenticado.
+
         Returns:
             {"widgets": [{"id" (ex. "sales.top_customers",
             "workshop.vehicles_in_park_by_status", "news"), "title",
             "module" (ex. "VENDAS", "OFICINAS"; `None` em widgets sem
             módulo)}]}.
+
+        Erros:
+            404 se o colaborador não existir.
         """
-        response = await client.get("/dashboards/widgets")
+        params = {} if id_colaborador is None else {"employee": id_colaborador}
+        response = await client.get("/dashboards/widgets", params=params)
         return {"widgets": response.get("data", [])}
 
     @mcp.tool()
@@ -413,11 +430,22 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "workshop",
                 "accounting",
                 "hr",
+                "ams",
                 "dms",
+                "wms",
+                "tickets",
                 "subscriptions",
+                "contracts",
+                "social",
+                "marketplaces",
+                "ai",
                 "payments",
                 "integrations",
+                "hotel",
                 "retail",
+                "pwm",
+                "mms",
+                "verticals",
                 "banks",
             ]
         ]
@@ -435,9 +463,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             modulos: restringe a um ou mais módulos, ex. ["sales",
-                "stocks"]; omitido = todos os do tenant.
-            topico: restringe a um tópico dentro de cada módulo (ex.
-                "documents", "pricing", "defaults").
+                "stocks"]; omitido = todos os do tenant. Um módulo sem
+                acesso no tenant não vem na resposta.
+            topico: restringe a um ou mais tópicos dentro de cada módulo,
+                separados por vírgula (ex. "documents", "pricing,defaults").
 
         Returns:
             {módulo: {tópico: {parâmetro: valor}}}, ex. `{"sales":

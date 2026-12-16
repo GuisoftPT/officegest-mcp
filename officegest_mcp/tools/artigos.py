@@ -11,6 +11,7 @@ from mcp.server.fastmcp import FastMCP
 
 from ..client import OfficegestClient
 from ._shared import (
+    distinguir_linhas_repetidas,
     executar_eliminacao,
     mesclar_extra,
     nao_encontrado,
@@ -25,6 +26,9 @@ from ..models.artigos import Artigo, ArtigoNovo
 # Acima deste número de artigos, `consultar_precos_cliente` usa a variante
 # `POST /stocks/pricesbycustomer` (a lista não cabe bem na query string).
 _MAX_ARTIGOS_PRECOS_GET = 40
+
+# Máximo de registos por página que a API aceita nas listagens.
+_MAX_POR_PAGINA = 250
 
 # As duas listagens da tabela de preços embutem o registo completo do
 # colaborador que criou/alterou a regra (morada, contactos, dados bancários e
@@ -54,6 +58,11 @@ def _linha_tabela_precos(linha: Any) -> Any:
     return limpa
 
 
+def _parametros(**valores: Any) -> dict[str, Any]:
+    """Parâmetros de pesquisa sem os omitidos (`None`)."""
+    return {chave: valor for chave, valor in valores.items() if valor is not None}
+
+
 def _validar_lista_objetos(valores: list[Any], nome: str, exemplo: str) -> None:
     if not valores:
         raise ValueError(f"{nome} não pode estar vazia; ex. {exemplo}.")
@@ -69,14 +78,16 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_artigo: str | None = None,
         descricao: str | None = None,
         familia_id: str | None = None,
+        id_subfamilia: str | None = None,
+        codigo_barras: str | None = None,
         tipo_artigo: str | None = None,
         ativo: bool | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
         """Pesquisa artigos por texto parcial (na referência, descrição ou código
-        de barras), referência exata, descrição exata, família ou estado e
-        devolve campos resumidos (`GET /stocks/articles/search`).
+        de barras), referência exata, descrição exata, código de barras, família
+        ou estado e devolve campos resumidos (`GET /stocks/articles/search`).
         Para a ficha completa (preços, stock, unidade, IVA) usa `obter_artigo`; para
         artigos que são kits, `listar_artigos_kit`; para filtrar por preço, stock,
         marca ou data de alteração, `listar_artigos`.
@@ -90,6 +101,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 palavra solta não encontra nada (para isso usa `texto`).
             familia_id: código da família (string curta, ex. "01"), campo "id" de
                 `listar_familias`.
+            id_subfamilia: código da subfamília, campo "id" de `listar_subfamilias`.
+            codigo_barras: código de barras exato (ex. lido por um leitor); também
+                encontra os códigos de barras adicionais do artigo.
             tipo_artigo: só artigos deste tipo: "S" serviço (ex. mão-de-obra),
                 "N" normal (com stock); outros tipos em "article_type" de
                 `obter_artigo`.
@@ -99,7 +113,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Returns:
             "artigos": lista com id (referência, usa nas outras tools), description,
-            article_type, active (barcode e use_lots só quando relevantes). "pagina",
+            article_type, active, barcode, barcodes (todos os códigos de barras) e
+            use_lots, quando a API os devolve. "pagina",
             "por_pagina", "tem_mais" (sem total).
         """
         params: dict[str, Any] = {}
@@ -112,6 +127,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["description"] = descricao
         if familia_id is not None:
             params["family_id"] = familia_id
+        if id_subfamilia is not None:
+            params["sub_family_id"] = id_subfamilia
+        if codigo_barras is not None:
+            # Como o texto, o código de barras vai em Base64.
+            params["barcode"] = base64.b64encode(codigo_barras.encode("utf-8")).decode("ascii")
         if tipo_artigo is not None:
             params["article_type"] = tipo_artigo
         if ativo is not None:
@@ -170,8 +190,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
     @mcp.tool()
     async def consultar_stock(
-        id_artigo: str,
+        id_artigo: str | None = None,
         id_armazem: int | None = None,
+        codigo_barras: str | None = None,
     ) -> dict[str, Any]:
         """Quantidade em stock de UM artigo, total e por armazém (só IDs de armazém, sem
         nomes), com quantidades encomendadas (`GET /stocks/quantities/search`).
@@ -182,23 +203,33 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             id_artigo: referência do artigo (string, ex. "REF-001"), de
-                `procurar_artigos`.
+                `procurar_artigos`. Indica esta ou `codigo_barras`.
             id_armazem: ID numérico do armazém (de `listar_armazens`) para restringir
                 a um só; omitido devolve todos os armazéns com stock registado.
+            codigo_barras: código de barras do artigo, em vez da referência (inclui
+                os códigos adicionais e os prefixos de balança); se for de vários
+                artigos, devolve o primeiro com stock.
 
         Returns:
             "artigo_id", "quantidade_total" e "armazens": lista de {"armazem_id",
             "quantidade", "quantidade_encomendada_cliente",
             "quantidade_encomendada_fornecedor"}.
         """
-        params: dict[str, Any] = {"article_id": id_artigo}
+        if id_artigo is None and codigo_barras is None:
+            raise ValueError("Indica id_artigo ou codigo_barras.")
+        params: dict[str, Any] = {}
+        if id_artigo is not None:
+            params["article_id"] = id_artigo
+        if codigo_barras is not None:
+            # A API exige o código de barras em Base64 neste filtro.
+            params["barcode"] = base64.b64encode(codigo_barras.encode("utf-8")).decode("ascii")
         if id_armazem is not None:
             params["warehouse_id"] = id_armazem
 
         response = await client.get("/stocks/quantities/search", params=params)
         linhas = response.get("data", [])
         if not linhas:
-            return {"artigo_id": id_artigo, "quantidade_total": 0, "armazens": []}
+            return {"artigo_id": id_artigo,"quantidade_total": 0, "armazens": []}
 
         linha = linhas[0]
         armazens = [
@@ -332,18 +363,35 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return Artigo(**response["data"]).model_dump(exclude_none=True)
 
     @mcp.tool()
-    async def listar_familias() -> dict[str, Any]:
-        """Lista todas as famílias de artigos, o 1.º nível da hierarquia família >
+    async def listar_familias(
+        pesquisa: str | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
+        """Lista as famílias de artigos, o 1.º nível da hierarquia família >
         subfamília > sub-subfamília (`GET /stocks/families`).
         O "id" de cada família é o `id_familia` de `listar_subfamilias` e o
         `familia_id` de `procurar_artigos`.
 
+        Args:
+            pesquisa: texto contido no nome da família (sem distinguir maiúsculas).
+            limit: máximo de resultados por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
         Returns:
-            "familias": lista completa (sem paginação) de {"id" (código curto, ex.
-            "01"), "name", "commission_percentage", "min_profit_margin"}.
+            "familias": lista de {"id" (código curto, ex. "01"), "name",
+            "commission_percentage", "min_profit_margin"}. "pagina", "por_pagina",
+            "tem_mais" (sem total).
         """
-        response = await client.get("/stocks/families")
-        return {"familias": response.get("data", [])}
+        params = _parametros(search=pesquisa, limit=limit, page=page)
+        response = await client.get("/stocks/families", params=params)
+        meta = response.get("meta", {})
+        return {
+            "familias": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def obter_familia(id_familia: str) -> dict[str, Any]:
@@ -435,6 +483,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_subfamilias(
         id_familia: str,
+        pesquisa: str | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -447,6 +496,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_familia: código da família-mãe (ex. "01"), campo "id" de
                 `listar_familias`.
+            pesquisa: texto contido no nome da subfamília.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -454,12 +504,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "subfamilias": lista de {"id", "name", "family_id", "parent_id",
             "min_profit_margin"}. "pagina", "por_pagina", "tem_mais" (sem total).
         """
-        params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
-
+        params = _parametros(search=pesquisa, limit=limit, page=page)
         response = await client.get(
             f"/stocks/families/{id_familia}/subfamilies", params=params
         )
@@ -575,6 +620,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def listar_subsubfamilias(
         id_familia: str,
         id_subfamilia: str,
+        pesquisa: str | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -587,6 +633,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_familia: código da família-avó, campo "id" de `listar_familias`.
             id_subfamilia: código da subfamília-mãe, campo "id" de
                 `listar_subfamilias`.
+            pesquisa: texto contido no nome da sub-subfamília.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -597,12 +644,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             não os uses como `id_subfamilia`. "pagina", "por_pagina", "tem_mais" (sem
             total).
         """
-        params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
-
+        params = _parametros(search=pesquisa, limit=limit, page=page)
         response = await client.get(
             f"/stocks/families/{id_familia}/subfamilies/{id_subfamilia}/subsubfamilies",
             params=params,
@@ -737,46 +779,77 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
     @mcp.tool()
     async def listar_movimentos_stock(
-        id_artigo: str | None = None,
+        tipo_movimento: str | None = None,
+        id_armazem_entrada: int | None = None,
+        id_armazem_saida: int | None = None,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
         limit: int | None = None,
-        page: int | None = None,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         """Lista os cabeçalhos dos movimentos de stock (entradas, saídas,
-        transferências), opcionalmente só de um artigo (`GET /stocks/movements`).
-        Para as linhas de artigo de um movimento usa `obter_movimento_stock`; para o
-        significado dos códigos de tipo, `listar_tipos_movimento_stock`.
+        transferências), com filtro por tipo, armazém e datas (`GET
+        /stocks/movements`). A API não filtra por artigo: as linhas de artigo de
+        cada movimento estão em `obter_movimento_stock`; para o significado dos
+        códigos de tipo usa `listar_tipos_movimento_stock`.
+        Paginação por cursor: repete com `cursor` = "seguinte" enquanto
+        "tem_mais" for true.
 
         Args:
-            id_artigo: referência do artigo (ex. "REF-001", de `procurar_artigos`)
-                para restringir aos seus movimentos; omitido lista todos.
-            limit: máximo de resultados por página.
-            page: número da página, a partir de 1.
+            tipo_movimento: código do tipo ("id" de `listar_tipos_movimento_stock`,
+                ex. "ER").
+            id_armazem_entrada: só movimentos que entram neste armazém ("id" de
+                `listar_armazens`).
+            id_armazem_saida: só movimentos que saem deste armazém.
+            data_inicio: data do movimento a partir de, "AAAA-MM-DD".
+            data_fim: data do movimento até, "AAAA-MM-DD".
+            limit: máximo de resultados por página (omissão 50, máximo 250).
+            cursor: valor de "seguinte" da página anterior; omite na primeira.
 
         Returns:
             "movimentos": lista com id (usa em `obter_movimento_stock`), description,
             movement_type ({id, description, type: "E" entrada, "S" saída}),
             warehouse_enter/warehouse_exit (armazém ou null), annulled, date,
-            register_date. "pagina", "por_pagina", "tem_mais" (sem total).
+            register_date. "seguinte" (cursor da página seguinte ou null),
+            "tem_mais", "por_pagina".
+
+        Erros:
+            ValueError se uma data não for "AAAA-MM-DD". 422 se o cursor tiver sido
+            alterado.
         """
-        params: dict[str, Any] = {}
-        if id_artigo is not None:
-            params["article_id"] = id_artigo
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        for valor, nome in ((data_inicio, "data_inicio"), (data_fim, "data_fim")):
+            if valor is not None:
+                validar_data_iso(valor, nome)
+        params = _parametros(
+            movement_type_id=tipo_movimento,
+            warehouse_enter_id=id_armazem_entrada,
+            warehouse_exit_id=id_armazem_saida,
+            limit=limit,
+            cursor=cursor,
+        )
+        if data_inicio is not None:
+            params["filter[start_date]"] = data_inicio
+        if data_fim is not None:
+            params["filter[end_date]"] = data_fim
 
         response = await client.get("/stocks/movements", params=params)
         meta = response.get("meta", {})
         return {
             "movimentos": response.get("data", []),
-            "pagina": meta.get("current_page"),
-            "por_pagina": meta.get("per_page"),
+            "seguinte": meta.get("next"),
             "tem_mais": meta.get("has_more"),
+            "por_pagina": meta.get("per_page"),
         }
 
     @mcp.tool()
-    async def listar_armazens(id_armazem: int | None = None) -> dict[str, Any]:
+    async def listar_armazens(
+        id_armazem: int | None = None,
+        pesquisa: str | None = None,
+        ativo: bool | None = None,
+        disponivel_marcacoes: bool | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os armazéns ou, com `id_armazem`, as localizações (prateleiras/zonas)
         dentro de um armazém (`GET /tables/warehouses`).
         Na aplicação o armazém pode aparecer como "Loja": é a mesma entidade. O "id"
@@ -786,18 +859,49 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_armazem: ID numérico de um armazém (campo "id" desta lista). Omitido
                 lista os armazéns; indicado lista as localizações desse armazém (`GET
                 /tables/warehouses/{id}/locations`).
+            pesquisa: texto contido no nome do armazém (ou da localização, com
+                `id_armazem`).
+            ativo: True só armazéns ativos, False só inativos (ignorado com
+                `id_armazem`).
+            disponivel_marcacoes: True só armazéns disponíveis para marcações de
+                oficina (ignorado com `id_armazem`).
+            limit: máximo de resultados por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             Sem `id_armazem`: "armazens": lista de {"id", "name", "address", "city",
             "postal_code", "is_active", "is_available_scheduling"}. Com `id_armazem`:
-            "localizacoes": lista de localizações.
+            "localizacoes": lista de localizações. "pagina", "por_pagina", "tem_mais"
+            (sem total).
         """
         if id_armazem is not None:
-            response = await client.get(f"/tables/warehouses/{id_armazem}/locations")
-            return {"localizacoes": response.get("data", [])}
+            response = await client.get(
+                f"/tables/warehouses/{id_armazem}/locations",
+                params=_parametros(search=pesquisa, limit=limit, page=page),
+            )
+            meta = response.get("meta", {})
+            return {
+                "localizacoes": response.get("data", []),
+                "pagina": meta.get("current_page"),
+                "por_pagina": meta.get("per_page"),
+                "tem_mais": meta.get("has_more"),
+            }
 
-        response = await client.get("/tables/warehouses")
-        return {"armazens": response.get("data", [])}
+        params = _parametros(
+            search=pesquisa,
+            is_active=ativo,
+            is_available_scheduling=disponivel_marcacoes,
+            limit=limit,
+            page=page,
+        )
+        response = await client.get("/tables/warehouses", params=params)
+        meta = response.get("meta", {})
+        return {
+            "armazens": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def consultar_precos_cliente(
@@ -844,17 +948,34 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         }
 
     @mcp.tool()
-    async def listar_marcas_artigo() -> dict[str, Any]:
+    async def listar_marcas_artigo(
+        pesquisa: str | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista as marcas de artigos (`GET /stocks/brands`). Não inclui marcas de
         viatura, que são outra tabela: para essas usa `listar_marcas_viatura`.
+
+        Args:
+            pesquisa: texto contido no nome da marca (ex. "bosch").
+            limit: máximo de resultados por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             "marcas": lista de {"id" (ID numérico, usa em
             `obter_marca_artigo`/`atualizar_marca_artigo`), "name", "observations",
-            "is_exclusive", "min_profit_margin"}.
+            "is_exclusive", "min_profit_margin"}. "pagina", "por_pagina", "tem_mais"
+            (sem total).
         """
-        response = await client.get("/stocks/brands")
-        return {"marcas": response.get("data", [])}
+        params = _parametros(search=pesquisa, limit=limit, page=page)
+        response = await client.get("/stocks/brands", params=params)
+        meta = response.get("meta", {})
+        return {
+            "marcas": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def obter_marca_artigo(id_marca: int) -> dict[str, Any]:
@@ -940,15 +1061,34 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_unidades_medida() -> dict[str, Any]:
+    async def listar_unidades_medida(
+        nome: str | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista as unidades de medida (`GET /stocks/measurement-units`). O "id" de cada
         uma é o `unidade_medida_id` de `criar_artigo`.
 
+        Args:
+            nome: texto contido no nome da unidade (ex. "litro").
+            limit: máximo de resultados por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
         Returns:
             "unidades": lista de {"id" (código até 3 caracteres, ex. "UN"), "name"}.
+            "pagina", "por_pagina", "tem_mais" (sem total).
         """
-        response = await client.get("/stocks/measurement-units")
-        return {"unidades": response.get("data", [])}
+        params = _parametros(limit=limit, page=page)
+        if nome is not None:
+            params["filter[name][like]"] = nome
+        response = await client.get("/stocks/measurement-units", params=params)
+        meta = response.get("meta", {})
+        return {
+            "unidades": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def obter_unidade_medida(id_unidade: str) -> dict[str, Any]:
@@ -1042,14 +1182,31 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
     @mcp.tool()
     async def listar_contagens_stock(
+        id_armazem: int | None = None,
+        estado: Literal["A", "F"] | None = None,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        id_familia: str | None = None,
+        id_subfamilia: str | None = None,
+        id_marca: str | None = None,
+        id_setor: int | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
         """Lista as contagens de inventário (contagens físicas de stock num armazém) e o
-        seu estado (`GET /stocks/recounts`).
+        seu estado, com filtro por armazém, estado, datas e âmbito (`GET
+        /stocks/recounts`).
         Para as linhas e o nome do armazém usa `obter_contagem_stock`.
 
         Args:
+            id_armazem: só contagens deste armazém ("id" de `listar_armazens`).
+            estado: "A" abertas ou "F" fechadas.
+            data_inicio: data da contagem a partir de, "AAAA-MM-DD".
+            data_fim: data da contagem até, "AAAA-MM-DD".
+            id_familia: só contagens desta família ("id" de `listar_familias`).
+            id_subfamilia: só contagens desta subfamília.
+            id_marca: só contagens desta marca ("id" de `listar_marcas_artigo`).
+            id_setor: só contagens deste setor (empresas com o módulo de setores).
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -1059,12 +1216,27 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "warehouse_id", "warehouse" (null na listagem), "family_id",
             "sub_family_id", "brand_id", "sector_id", "created_at"}. "pagina",
             "por_pagina", "tem_mais" (sem total).
+
+        Erros:
+            ValueError se uma data não for "AAAA-MM-DD".
         """
-        params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        for valor, nome in ((data_inicio, "data_inicio"), (data_fim, "data_fim")):
+            if valor is not None:
+                validar_data_iso(valor, nome)
+        params = _parametros(
+            warehouse_id=id_armazem,
+            status=estado,
+            family_id=id_familia,
+            sub_family_id=id_subfamilia,
+            brand_id=id_marca,
+            sector_id=id_setor,
+            limit=limit,
+            page=page,
+        )
+        if data_inicio is not None:
+            params["filter[start_date]"] = data_inicio
+        if data_fim is not None:
+            params["filter[end_date]"] = data_fim
 
         response = await client.get("/stocks/recounts", params=params)
         meta = response.get("meta", {})
@@ -1105,7 +1277,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_stock_armazens_artigo(id_artigo: str) -> dict[str, Any]:
+    async def listar_stock_armazens_artigo(
+        id_artigo: str,
+        id_armazem: int | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Recomendada para "qual o stock do artigo em cada armazém?". Stock de um
         artigo em cada armazém, com o nome do armazém e os parâmetros
         operacionais: mínimo, máximo, reposição, localização, fornecedor e setor (`GET
@@ -1116,15 +1293,26 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            id_armazem: só este armazém ("id" de `listar_armazens`).
+            limit: máximo de armazéns por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             "armazens": lista de {"warehouse_id", "warehouse_name", "stock_qty",
             "client_ordered_qty", "supplier_ordered_qty", "min_stock", "max_stock",
             "replenishment_qty", "location", "supplier_id", "supplier_name",
-            "sector_id", "sector_description"}.
+            "sector_id", "sector_description"}. "pagina", "por_pagina", "tem_mais"
+            (sem total).
         """
-        response = await client.get(f"/stocks/articles/{id_artigo}/warehouses")
-        return {"armazens": response.get("data", [])}
+        params = _parametros(warehouse_id=id_armazem, limit=limit, page=page)
+        response = await client.get(f"/stocks/articles/{id_artigo}/warehouses", params=params)
+        meta = response.get("meta", {})
+        return {
+            "armazens": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def atualizar_stock_armazem_artigo(
@@ -1158,6 +1346,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_complementares_artigo(
         id_artigo: str,
+        id_complementar: str | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -1169,6 +1358,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_artigo: referência do artigo principal (ex. "REF-001"), de
                 `procurar_artigos`.
+            id_complementar: só esta referência de artigo complementar (para ver se
+                uma associação já existe).
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -1178,12 +1369,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "multiple_quantity", "complementary_price"}. "pagina", "por_pagina",
             "tem_mais" (sem total).
         """
-        params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
-
+        params = _parametros(complementary_id=id_complementar, limit=limit, page=page)
         response = await client.get(
             f"/stocks/articles/{id_artigo}/complementaries", params=params
         )
@@ -1241,7 +1427,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_equivalentes_artigo(id_artigo: str) -> dict[str, Any]:
+    async def listar_equivalentes_artigo(
+        id_artigo: str,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os artigos equivalentes/substitutos de um artigo (`GET
         /stocks/articles/{id}/equivalents`). Só leitura: a API não permite criar
         equivalências.
@@ -1249,15 +1439,32 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            limit: máximo de grupos por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
-            "equivalentes": lista (vazia se não houver).
+            "equivalentes": lista de grupos {"group_id", "articles": [{"article_id",
+            "description"}]} (vazia se não houver). "pagina", "por_pagina",
+            "tem_mais" (sem total).
         """
-        response = await client.get(f"/stocks/articles/{id_artigo}/equivalents")
-        return {"equivalentes": response.get("data", [])}
+        response = await client.get(
+            f"/stocks/articles/{id_artigo}/equivalents",
+            params=_parametros(limit=limit, page=page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "equivalentes": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_composicao_artigo(id_artigo: str) -> dict[str, Any]:
+    async def listar_composicao_artigo(
+        id_artigo: str,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os conjuntos (sets) em que um artigo entra como componente (`GET
         /stocks/articles/{id}/sets`). Os conjuntos são uma tabela diferente dos kits
         de venda: para os componentes de um kit usa `listar_kits_artigo`; para
@@ -1266,18 +1473,32 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_artigo: referência do artigo componente (ex. "REF-001"), de
                 `procurar_artigos`.
+            limit: máximo de resultados por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             "componentes": lista de relações {"quantity", "mandatory", "type",
             "family_id", ...}; vazia se o artigo não entrar em nenhum conjunto. Os
             registos podem não trazer a referência do outro artigo, só os dados da
-            relação.
+            relação. "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/stocks/articles/{id_artigo}/sets")
-        return {"componentes": response.get("data", [])}
+        response = await client.get(
+            f"/stocks/articles/{id_artigo}/sets", params=_parametros(limit=limit, page=page)
+        )
+        meta = response.get("meta", {})
+        return {
+            "componentes": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_kits_artigo(id_artigo: str) -> dict[str, Any]:
+    async def listar_kits_artigo(
+        id_artigo: str,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os componentes de um kit de venda (`GET /stocks/articles/{id}/kits`):
         que artigos o formam e em que quantidade. Para encontrar os artigos que são
         kits usa `listar_artigos_kit`; para os conjuntos (sets) em que um artigo
@@ -1286,20 +1507,32 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_artigo: referência do artigo kit (ex. "REF-001"), de `listar_artigos_kit`
                 ou `procurar_artigos`.
+            limit: máximo de componentes por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             "kits": os componentes, cada um {"line" (para `remover_componente_kit`),
             "article_id", "description", "quantity" (por unidade de kit), "unit",
             "selling_price", "cost_price",
             "cost_price_medium", "use_serial_numbers", "use_lots"}; vazia se o artigo
-            não for um kit.
+            não for um kit. "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/stocks/articles/{id_artigo}/kits")
-        return {"kits": response.get("data", [])}
+        response = await client.get(
+            f"/stocks/articles/{id_artigo}/kits", params=_parametros(limit=limit, page=page)
+        )
+        meta = response.get("meta", {})
+        return {
+            "kits": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def listar_lotes_artigo(
         id_artigo: str,
+        validade_desde: str | None = None,
+        validade_ate: str | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -1309,17 +1542,26 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            validade_desde: só lotes que expiram a partir desta data, "AAAA-MM-DD".
+            validade_ate: só lotes que expiram até esta data, "AAAA-MM-DD" (ex. para
+                lotes a expirar ou já expirados).
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
         Returns:
-            "lotes": lista. "pagina", "por_pagina", "tem_mais" (sem total).
+            "lotes": lista de {"id", "description", "entry_date",
+            "expiration_date", ...}. "pagina", "por_pagina", "tem_mais".
+
+        Erros:
+            ValueError se uma data não for "AAAA-MM-DD".
         """
-        params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        params = _parametros(limit=limit, page=page)
+        if validade_desde is not None:
+            validar_data_iso(validade_desde, "validade_desde")
+            params["filter[expiration_date][gte]"] = validade_desde
+        if validade_ate is not None:
+            validar_data_iso(validade_ate, "validade_ate")
+            params["filter[expiration_date][lte]"] = validade_ate
 
         response = await client.get(f"/stocks/articles/{id_artigo}/lots", params=params)
         meta = response.get("meta", {})
@@ -1378,6 +1620,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_numeros_serie_artigo(
         id_artigo: str,
+        em_stock: bool | None = None,
+        numero_serie: str | None = None,
+        id_armazem: int | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -1389,17 +1634,23 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            em_stock: True só números de série em stock; False só os que já saíram.
+            numero_serie: número de série exato.
+            id_armazem: só números de série deste armazém ("id" de
+                `listar_armazens`).
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
         Returns:
             "numeros_serie": lista. "pagina", "por_pagina", "tem_mais" (sem total).
         """
-        params: dict[str, Any] = {}
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+        params = _parametros(
+            in_stock=em_stock,
+            serial_number=numero_serie,
+            warehouse_id=id_armazem,
+            limit=limit,
+            page=page,
+        )
 
         response = await client.get(
             f"/stocks/articles/{id_artigo}/serial-numbers", params=params
@@ -1413,49 +1664,111 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         }
 
     @mcp.tool()
-    async def listar_fornecedores_artigo(id_artigo: str) -> dict[str, Any]:
+    async def listar_fornecedores_artigo(
+        id_artigo: str,
+        id_fornecedor: int | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os fornecedores associados a um artigo, útil para comparar preços de
         compra (`GET /stocks/articles/{id}/suppliers`). Só leitura: a API não permite
         criar estas associações.
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            id_fornecedor: só este fornecedor (ID numérico, "id" de
+                `procurar_fornecedores`).
+            limit: máximo de fornecedores por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
-            "fornecedores": lista (vazia se não houver).
+            "fornecedores": lista de {"supplier_id", "supplier_name",
+            "supplier_number_id" (referência do artigo no fornecedor), "price",
+            "discount1" a "discount5", "preferential"} (vazia se não houver).
+            "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/stocks/articles/{id_artigo}/suppliers")
-        return {"fornecedores": response.get("data", [])}
+        params = _parametros(supplier_id=id_fornecedor, limit=limit, page=page)
+        response = await client.get(f"/stocks/articles/{id_artigo}/suppliers", params=params)
+        meta = response.get("meta", {})
+        return {
+            "fornecedores": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_notas_artigo(id_artigo: str) -> dict[str, Any]:
+    async def listar_notas_artigo(
+        id_artigo: str,
+        assunto: str | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista as notas internas de um artigo (`GET /stocks/articles/{id}/notes`). Só
         leitura: a API não permite criar notas.
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            assunto: texto contido no assunto da nota.
+            limit: máximo de notas por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
-            "notas": lista (vazia se não houver).
+            "notas": lista de {"id", "subject", "text", "notify_sale",
+            "notify_purchase", ...} (vazia se não houver). "pagina", "por_pagina",
+            "tem_mais".
         """
-        response = await client.get(f"/stocks/articles/{id_artigo}/notes")
-        return {"notas": response.get("data", [])}
+        params = _parametros(subject=assunto, limit=limit, page=page)
+        response = await client.get(f"/stocks/articles/{id_artigo}/notes", params=params)
+        meta = response.get("meta", {})
+        return {
+            "notas": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def obter_configuracao_precos_artigo(id_artigo: str) -> dict[str, Any]:
-        """Configuração de preços própria de um artigo (`GET
-        /stocks/articles/{id}/prices-config`), ou null se não tiver nenhuma.
-        Para as campanhas/descontos do artigo usa `listar_campanhas_preco_artigo`;
-        para o preço final de um cliente, `consultar_precos_cliente`.
+    async def obter_configuracao_precos_artigo(
+        id_artigo: str,
+        classificacao: str | None = None,
+        condicao_pagamento: str | None = None,
+        data: str | None = None,
+        id_tipo_desconto: str | None = None,
+    ) -> dict[str, Any]:
+        """Regra da tabela de preços que vale para um artigo, por omissão a geral
+        e, com classificação, condição de pagamento ou data, a desse contexto
+        (`GET /stocks/articles/{id}/prices-config`); null se nenhuma se aplicar.
+        Para todas as campanhas/descontos do artigo usa
+        `listar_campanhas_preco_artigo`; para o preço final de um cliente,
+        `consultar_precos_cliente`.
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            classificacao: código da classificação de cliente (ver
+                `listar_tabela_apoio(tabela="classificacoes_entidade")`).
+            condicao_pagamento: código da condição de pagamento (ver
+                `listar_tabela_apoio(tabela="condicoes_pagamento")`).
+            data: data de referência, "AAAA-MM-DD"; omissão: hoje.
+            id_tipo_desconto: tipo de desconto a usar quando o artigo não tem regra
+                própria (campo "discount_type" de `listar_tabela_precos`).
 
         Returns:
-            "configuracao": o objeto de configuração, ou null se o artigo não tiver
-            configuração especial (não dá 404).
+            "configuracao": {"id", "type", "description", "price", "discount_perc" a
+            "discount_perc5", ...}, ou null se nenhuma regra se aplicar (vale o
+            preço de `obter_artigo`; não dá 404).
         """
-        response = await client.get(f"/stocks/articles/{id_artigo}/prices-config")
+        if data is not None:
+            validar_data_iso(data, "data")
+        params = _parametros(
+            classification_id=classificacao,
+            payment_method_id=condicao_pagamento,
+            date=data,
+            id_discount_type=id_tipo_desconto,
+        )
+        response = await client.get(
+            f"/stocks/articles/{id_artigo}/prices-config", params=params
+        )
         return {"configuracao": response.get("data")}
 
     @mcp.tool()
@@ -1507,6 +1820,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_artigo: str,
         conteudo_base64: str,
         tipo_mime: str | None = None,
+        base64_url_safe: bool = False,
     ) -> dict[str, Any]:
         """Carrega ou substitui a foto de um artigo (`POST /stocks/articles/{id}/photo`).
         A imagem vai como texto base64 em JSON (não multipart, ao contrário de
@@ -1517,6 +1831,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             conteudo_base64: imagem codificada em base64, com ou sem o prefixo
                 "data:image/png;base64,".
             tipo_mime: ignorado (a API não precisa do tipo); podes omitir.
+            base64_url_safe: True se o base64 usar a variante para URLs ("-" e "_"
+                em vez de "+" e "/").
 
         Returns:
             "article_id", "image_url", "stored_at".
@@ -1525,9 +1841,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             422 se o conteúdo não for base64 válido. 415 se não for uma imagem JPEG,
             PNG ou WebP.
         """
-        response = await client.post(
-            f"/stocks/articles/{id_artigo}/photo", json={"image": conteudo_base64}
-        )
+        dados: dict[str, Any] = {"image": conteudo_base64}
+        if base64_url_safe:
+            dados["url_safe"] = True
+        response = await client.post(f"/stocks/articles/{id_artigo}/photo", json=dados)
         return response.get("data", {})
 
     @mcp.tool()
@@ -1597,29 +1914,63 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return {"codigo_barras_extra": response.get("data", {}).get("barcode")}
 
     @mcp.tool()
-    async def listar_prefixos_codigo_barras() -> dict[str, Any]:
+    async def listar_prefixos_codigo_barras(
+        tipo: Literal["P", "Q"] | None = None,
+        prefixo: str | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os prefixos de código de barras configurados, usados para gerar códigos
         internos por categoria/série de artigos (`GET /stocks/barcode-prefixes`).
 
+        Args:
+            tipo: "P" prefixos de preço ou "Q" de quantidade (códigos de balança).
+            prefixo: prefixo exato (ex. "21").
+            limit: máximo de resultados por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
         Returns:
-            "prefixos": lista (pode vir vazia).
+            "prefixos": lista (pode vir vazia). "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get("/stocks/barcode-prefixes")
-        return {"prefixos": response.get("data", [])}
+        params = _parametros(type=tipo, prefix=prefixo, limit=limit, page=page)
+        response = await client.get("/stocks/barcode-prefixes", params=params)
+        meta = response.get("meta", {})
+        return {
+            "prefixos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_tipos_movimento_stock() -> dict[str, Any]:
+    async def listar_tipos_movimento_stock(
+        tipo: Literal["E", "S", "T"] | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Tabela de tipos de movimento de stock: traduz o código de `movement_type` de
         `listar_movimentos_stock`/`obter_movimento_stock` (`GET /stocks/movements-types`).
         Não lista movimentos.
 
+        Args:
+            tipo: só tipos de entrada ("E"), saída ("S") ou transferência ("T").
+            limit: máximo de resultados por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
         Returns:
             "tipos": lista de {"id" (código curto, ex. "ECP"), "description", "type"
             ("E" entrada, "S" saída, "T" transferência; pode vir vazio, ex. "tea"
-            Transf. entre armazéns)}.
+            Transf. entre armazéns)}. "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get("/stocks/movements-types")
-        return {"tipos": response.get("data", [])}
+        params = _parametros(type=tipo, limit=limit, page=page)
+        response = await client.get("/stocks/movements-types", params=params)
+        meta = response.get("meta", {})
+        return {
+            "tipos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def listar_modelos_etiqueta() -> dict[str, Any]:
@@ -1728,7 +2079,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_campanhas_preco_artigo(id_artigo: str) -> dict[str, Any]:
+    async def listar_campanhas_preco_artigo(
+        id_artigo: str,
+        tipo: str | None = None,
+        data: str | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista as campanhas/regras de preço especiais de um artigo: preços fixos ou
         descontos sobre o preço base (`GET /stocks/articles/{id}/prices-table`).
         Para criar ou editar usa `criar_campanha_preco`; para a configuração de preços
@@ -1737,14 +2094,29 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            tipo: só campanhas deste tipo (campo "type", ex. "D").
+            data: só campanhas válidas nesta data, "AAAA-MM-DD".
+            limit: máximo de campanhas por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             "campanhas": lista de {"id", "type" (com o artigo, identifica a campanha
             em `criar_campanha_preco`), "description", "article_id", "price",
-            "discount_perc" a "discount_perc5"}.
+            "discount_perc" a "discount_perc5"}. "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/stocks/articles/{id_artigo}/prices-table")
-        return {"campanhas": response.get("data", [])}
+        if data is not None:
+            validar_data_iso(data, "data")
+        params = _parametros(price_type=tipo, date=data, limit=limit, page=page)
+        response = await client.get(
+            f"/stocks/articles/{id_artigo}/prices-table", params=params
+        )
+        meta = response.get("meta", {})
+        return {
+            "campanhas": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def criar_campanha_preco(
@@ -1873,6 +2245,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def listar_artigos_kit(
         descricao: str | None = None,
         id_familia: str | None = None,
+        ativo: bool | None = None,
+        extra: dict[str, Any] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -1881,24 +2255,26 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Para os componentes de um kit usa `listar_kits_artigo`.
 
         Args:
-            descricao: filtra pela descrição do kit.
+            descricao: texto contido na descrição do kit (sem distinguir
+                maiúsculas).
             id_familia: código da família (ex. "01"), campo "id" de `listar_familias`.
-            limit: máximo de resultados por página (omissão: 15).
+            ativo: True só kits ativos, False só inativos; omitido devolve ambos.
+            extra: outros filtros da API como parâmetros de pesquisa, ex.
+                {"id": "KIT-001", "article_type": "S", "brand_id": "3"}.
+            limit: máximo de resultados por página (omissão 50, máximo 250).
             page: número da página, a partir de 1.
 
         Returns:
             "artigos": lista com os campos base de `procurar_artigos`. "pagina",
             "total_paginas", "total".
         """
-        params: dict[str, Any] = {}
+        params = _parametros(
+            family_id=id_familia, active=ativo, limit=limit, page=page
+        )
         if descricao is not None:
-            params["description"] = descricao
-        if id_familia is not None:
-            params["family_id"] = id_familia
-        if limit is not None:
-            params["limit"] = limit
-        if page is not None:
-            params["page"] = page
+            # `description` sozinho só encontra a descrição exata.
+            params["filter[description][ct]"] = descricao
+        mesclar_extra(params, extra)
         response = await client.get("/stocks/articles/kits", params=params)
         meta = response.get("meta", {})
         return {
@@ -1960,7 +2336,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         O tipo de movimento decide os armazéns: entrada ("E") exige
         `id_armazem_entrada`, saída ("S") `id_armazem_saida`, transferência
         ("T") os dois. Só artigos do tipo normal ("N"); lote e número de série
-        são obrigatórios nos artigos que os usam.
+        são obrigatórios nos artigos que os usam. Linhas iguais juntam-se numa
+        só, com a quantidade somada (a API descartaria a repetição).
 
         Args:
             descricao: descrição do movimento.
@@ -1976,12 +2353,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Returns:
             Simulação: "simulacao", "aviso", "pedido" e "tipo_movimento". Com
             `confirm=True`: o movimento criado (mesmo formato de
-            `obter_movimento_stock`).
+            `obter_movimento_stock`). Nos dois, "linhas_repetidas" se houve
+            linhas juntas.
 
         Erros:
             422 se faltar o armazém exigido pelo tipo, o artigo não for normal,
             faltar lote/nº de série ou a quantidade não for positiva.
         """
+        _validar_lista_objetos(linhas, "linhas", '[{"article_id": "REF-001", "quantity": 1}]')
+        linhas, repetidas = distinguir_linhas_repetidas(linhas, ())
         dados: dict[str, Any] = {
             "description": descricao,
             "movement_type_id": tipo_movimento,
@@ -2004,10 +2384,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 )
             return simular_escrita(
                 f"registar o movimento de stock '{descricao}' ({tipo.get('description')})",
-                "POST", "/stocks/movements", dados, tipo_movimento=tipo,
+                "POST", "/stocks/movements", dados, tipo_movimento=tipo, **repetidas,
             )
         response = await client.post("/stocks/movements", json=dados)
-        return (response or {}).get("data", {})
+        return {**(response or {}).get("data", {}), **repetidas}
 
     @mcp.tool()
     async def obter_regra_preco_artigo(
@@ -2015,6 +2395,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         classificacao: str | None = None,
         condicao_pagamento: str | None = None,
         data: str | None = None,
+        id_tipo_desconto: str | None = None,
     ) -> dict[str, Any]:
         """Regra de preço que se aplica a um artigo num contexto — classificação
         do cliente, condição de pagamento e data (`POST
@@ -2030,6 +2411,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             condicao_pagamento: código da condição de pagamento (ver
                 `listar_tabela_apoio(tabela="condicoes_pagamento")`).
             data: data de referência, "AAAA-MM-DD"; omissão: hoje.
+            id_tipo_desconto: tipo de desconto a usar quando o artigo não tem regra
+                própria (campo "discount_type" de `listar_tabela_precos`).
 
         Returns:
             {"regra": {"id", "type", "description", "price", "discount_perc" a
@@ -2044,22 +2427,41 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         if data is not None:
             validar_data_iso(data, "data")
             dados["date"] = data
+        if id_tipo_desconto is not None:
+            dados["id_discount_type"] = id_tipo_desconto
         response = await client.post("/stocks/prices-table-for-article", json=dados)
         return {"regra": (response or {}).get("data")}
 
     @mcp.tool()
-    async def listar_campos_extra_artigo(id_artigo: str) -> dict[str, Any]:
+    async def listar_campos_extra_artigo(
+        id_artigo: str,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Grupos de campos extra de um artigo e o valor de cada campo (`GET
         /stocks/articles/{id}/extra-fields`). Exige os módulos CamposExtra e STOCKS.
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            limit: máximo de grupos por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
-            "campos": lista de grupos (vazia se o artigo não tiver campos extra).
+            "campos": lista de grupos {"id", "name", "fields": [{"id", "name",
+            "value"}]} (vazia se o artigo não tiver campos extra). "pagina",
+            "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/stocks/articles/{id_artigo}/extra-fields")
-        return {"campos": response.get("data", [])}
+        response = await client.get(
+            f"/stocks/articles/{id_artigo}/extra-fields",
+            params=_parametros(limit=limit, page=page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "campos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def associar_grupo_campos_extra_artigo(id_artigo: str, id_grupo: int) -> dict[str, Any]:
@@ -2266,6 +2668,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         codigo_barras: str | None = None,
         id_familia: str | None = None,
         id_subfamilia: str | None = None,
+        id_subsubfamilia: str | None = None,
         id_marca: str | None = None,
         tipo_artigo: Literal["N", "S", "O"] | None = None,
         ativo: bool | None = None,
@@ -2297,6 +2700,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             codigo_barras: código de barras exato.
             id_familia: código da família, campo "id" de `listar_familias`.
             id_subfamilia: código da subfamília, de `listar_subfamilias`.
+            id_subsubfamilia: código da sub-subfamília, de `listar_subsubfamilias`.
             id_marca: ID da marca, campo "id" de `listar_marcas_artigo`.
             tipo_artigo: "N" normal (com stock), "S" serviço, "O" outro.
             ativo: True só ativos, False só inativos; omitido devolve ambos.
@@ -2313,7 +2717,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 último, margem, lotes, números de série, quantidades encomendadas,
                 ...); a API não aceita escolher campos adicionais um a um.
             extra: outros filtros da API como parâmetros de pesquisa, ex.
-                {"vat_id": "N", "filter[part_number][sw]": "AB"}.
+                {"vat_id": "N", "filter[part_number][sw]": "AB", "is_tire": true,
+                "active_for_web": true}.
             limit: máximo de artigos por página (omissão 50, máximo 250).
             cursor: valor de "seguinte" da página anterior; omite na primeira.
 
@@ -2333,6 +2738,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "filter[barcode][eq]": codigo_barras,
             "family_id": id_familia,
             "sub_family_id": id_subfamilia,
+            "sub_sub_family_id": id_subsubfamilia,
             "brand_id": id_marca,
             "article_type": tipo_artigo,
             "active": ativo,
@@ -2542,11 +2948,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             linha. 409 se houver mais do que um componente com o mesmo número de
             linha.
         """
-        componentes = await obter_ou_404(
-            client,
-            f"/stocks/articles/{id_artigo}/kits",
-            f"Não existe nenhum artigo com o código '{id_artigo}'.",
-        )
+        componentes = await _componentes_kit(id_artigo)
         atual = next(
             (
                 c for c in (componentes if isinstance(componentes, list) else [])
@@ -2568,6 +2970,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             registo_atual=atual,
         )
 
+    async def _componentes_kit(id_artigo: str) -> Any:
+        # A lista é paginada (50 por omissão): pede o máximo para ter todas as linhas.
+        try:
+            response = await client.get(
+                f"/stocks/articles/{id_artigo}/kits", params={"limit": _MAX_POR_PAGINA}
+            )
+        except OfficegestNotFoundError as exc:
+            raise nao_encontrado(
+                exc, f"Não existe nenhum artigo com o código '{id_artigo}'."
+            ) from exc
+        return response.get("data", []) if isinstance(response, dict) else response
+
     async def _movimento_kit(
         operacao: Literal["compose", "decompose"],
         id_artigo: str,
@@ -2583,11 +2997,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         endpoint = f"/stocks/articles/{id_artigo}/kits/{operacao}"
         componentes_kit: Any = None
         if componentes is None or not confirm:
-            componentes_kit = await obter_ou_404(
-                client,
-                f"/stocks/articles/{id_artigo}/kits",
-                f"Não existe nenhum artigo com o código '{id_artigo}'.",
-            )
+            componentes_kit = await _componentes_kit(id_artigo)
             if not componentes_kit:
                 raise ValueError(
                     f"O artigo '{id_artigo}' não tem componentes de kit (ver "
@@ -2797,7 +3207,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         omissão (`confirm=False`) só simula e mostra o estado da contagem; mostra a
         simulação ao utilizador e só depois repete com `confirm=True`. A API
         responde com sucesso mesmo quando recusa linhas: vê sempre
-        "linhas_recusadas".
+        "linhas_recusadas". Linhas iguais juntam-se numa só, com a quantidade
+        somada (a API descartaria a repetição).
 
         Args:
             id_contagem: ID numérico da contagem, campo "id" de
@@ -2810,7 +3221,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Returns:
             Simulação: "simulacao", "aviso", "pedido", "contagem" (estado e
             armazém). Com `confirm=True`: "linhas_registadas" e "linhas_recusadas"
-            (cada uma com o motivo em "type", ex. "Article not found").
+            (cada uma com o motivo em "type", ex. "Article not found"). Nos
+            dois, "linhas_repetidas" se houve linhas juntas.
 
         Erros:
             404 se a contagem não existir. 422 "Recount is not open" se estiver
@@ -2824,6 +3236,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             quantidade = linha.get("quantity")
             if isinstance(quantidade, bool) or not isinstance(quantidade, (int, float)):
                 raise ValueError(f"linhas[{indice}].quantity tem de ser um número.")
+        linhas, repetidas = distinguir_linhas_repetidas(linhas, ())
         endpoint = f"/stocks/recounts/{id_contagem}/lines"
         dados = {"lines": linhas}
         if not confirm:
@@ -2838,7 +3251,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             )
             return simular_escrita(
                 f"registar {len(linhas)} linha(s) na contagem {id_contagem}",
-                "POST", endpoint, dados, contagem=resumo,
+                "POST", endpoint, dados, contagem=resumo, **repetidas,
             )
         response = await client.post(endpoint, json=dados)
         resultado = response.get("data", response) if isinstance(response, dict) else {}
@@ -2847,6 +3260,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return {
             "linhas_registadas": resultado.get("lines_success", []),
             "linhas_recusadas": resultado.get("lines_error", []),
+            **repetidas,
         }
 
     registar_tools_eliminacao(

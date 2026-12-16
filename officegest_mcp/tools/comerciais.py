@@ -16,6 +16,7 @@ from ._shared import (
     registar_tools_eliminacao,
 )
 from ..errors import OfficegestNotFoundError
+from ._shared import acrescentar_filtros, parametros_pagina
 
 
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
@@ -23,6 +24,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def procurar_comerciais(
         nome: str | None = None,
         ativo: bool | None = None,
+        pesquisa: str | None = None,
+        filtros: dict[str, dict[str, Any]] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -36,6 +39,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 primeiro nome encontra o nome completo).
             ativo: True só ativos, False só inativos; omitido devolve
                 ambos.
+            pesquisa: texto livre (contém) no nome, email, NIF e telefones.
+            filtros: {campo: {operador: valor}}, ex. `{"tax_number": {"eq":
+                "123456789"}}`. Operadores: eq, neq, gt, gte, lt, lte, like,
+                ct (contém), nlike, sw, ew, in, nin (lista). Campos: name,
+                email, tax_number, locale, postal_code, phone, cellphone,
+                team_code, classification_code, campaign_code,
+                commission_type_code, created_at; active: eq, neq.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -45,12 +55,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             (zona/localidade), "tax_number" (NIF; nome diferente do
             "tax_id" de outras entidades), "active"}. "pagina",
             "por_pagina", "tem_mais".
+
+        Erros:
+            422 se um campo ou operador de `filtros` não for aceite.
         """
         params: dict[str, Any] = {}
         if nome is not None:
             params["name"] = nome
         if ativo is not None:
             params["active"] = ativo
+        if pesquisa is not None:
+            params["search"] = pesquisa
+        acrescentar_filtros(params, filtros)
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -175,7 +191,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_zonas_comercial(id_comercial: int) -> dict[str, Any]:
+    async def listar_zonas_comercial(
+        id_comercial: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista as zonas geográficas atribuídas a um comercial (`GET
         /entities/sellers/{id}/zones`). Pode vir vazia. A designação
         livre de zona/localidade do comercial é outra coisa: está no
@@ -184,18 +204,34 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_comercial: ID interno do comercial (campo "id" de
                 `procurar_comerciais`).
+            limit: máximo de resultados por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
-            "zonas": lista de zonas (pode vir vazia).
+            "zonas": lista de zonas (pode vir vazia); "pagina", "por_pagina",
+            "tem_mais".
 
         Erros:
             404 se não existir comercial com esse ID.
         """
-        response = await client.get(f"/entities/sellers/{id_comercial}/zones")
-        return {"zonas": response.get("data", [])}
+        response = await client.get(
+            f"/entities/sellers/{id_comercial}/zones",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "zonas": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_contactos_comercial(id_comercial: int) -> dict[str, Any]:
+    async def listar_contactos_comercial(
+        id_comercial: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os meios de contacto (telefones, emails) registados na
         ficha de um comercial (`GET /entities/sellers/{id}/contacts`).
         Não são as pessoas de contacto do domínio Contactos (usa
@@ -204,17 +240,32 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_comercial: ID interno do comercial (campo "id" de
                 `procurar_comerciais`).
+            limit: máximo de resultados por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
             "contactos": lista de {"id", "contact_type", "contact" (o
             valor), "preferential"}, no formato de
-            `listar_contactos_colaborador`.
+            `listar_contactos_colaborador`; "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/entities/sellers/{id_comercial}/contacts")
-        return {"contactos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/sellers/{id_comercial}/contacts",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "contactos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_campos_extra_comercial(id_comercial: int) -> dict[str, Any]:
+    async def listar_campos_extra_comercial(
+        id_comercial: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os campos extra (personalizados) definidos para
         comerciais, com o valor preenchido neste comercial (`GET
         /entities/sellers/{id}/extra-fields`).
@@ -222,12 +273,24 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_comercial: ID interno do comercial (campo "id" de
                 `procurar_comerciais`).
+            limit: máximo de campos por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
-            "campos": lista no formato de `listar_campos_extra_cliente`.
+            "campos": lista no formato de `listar_campos_extra_cliente`;
+            "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/entities/sellers/{id_comercial}/extra-fields")
-        return {"campos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/sellers/{id_comercial}/extra-fields",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "campos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     async def eliminar_comercial(id_comercial: int, confirm: bool = False) -> dict[str, Any]:
         """Elimina PERMANENTEMENTE um comercial (vendedor/agente)

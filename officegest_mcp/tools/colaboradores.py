@@ -12,6 +12,7 @@ from mcp.server.fastmcp import FastMCP
 from ..client import OfficegestClient
 from ._shared import mesclar_extra, nao_encontrado, simular_escrita
 from ..errors import OfficegestNotFoundError
+from ._shared import acrescentar_filtros, parametros_pagina
 
 # Campos que dão ou mudam o acesso ao Officegest (o grupo 1 é "Full
 # Administrator"): alterá-los simula sem `confirm=True`. Ligar
@@ -29,6 +30,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def procurar_colaboradores(
         nome: str | None = None,
         ativo: bool | None = None,
+        pesquisa: str | None = None,
+        filtros: dict[str, dict[str, Any]] | None = None,
         limit: int | None = None,
         page: int | None = None,
     ) -> dict[str, Any]:
@@ -44,6 +47,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 primeiro nome encontra o nome completo).
             ativo: True só ativos, False só inativos; omitido devolve
                 ambos.
+            pesquisa: texto livre (contém) no nome, email, login e
+                telefones.
+            filtros: {campo: {operador: valor}}, ex. `{"department_id":
+                {"eq": 1}}`. Operadores: eq, neq, gt, gte, lt, lte, like, ct
+                (contém), nlike, sw, ew, in, nin (lista). Campos: name,
+                email, city, postal_code, phone, mobile_phone,
+                department_id, team_code, warehouse_id, permissions_group,
+                created_at; active, web_active, show_on_workshop_agenda: eq,
+                neq.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
 
@@ -52,12 +64,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             `employee_id`/`id_mecanico` das outras tools), "name",
             "email", "login", "active", "permissions_group",
             "department_id"}. "pagina", "por_pagina", "tem_mais".
+
+        Erros:
+            422 se um campo ou operador de `filtros` não for aceite.
         """
         params: dict[str, Any] = {}
         if nome is not None:
             params["name"] = nome
         if ativo is not None:
             params["active"] = ativo
+        if pesquisa is not None:
+            params["search"] = pesquisa
+        acrescentar_filtros(params, filtros)
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -105,7 +123,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return response.get("data", {})
 
     @mcp.tool()
-    async def listar_contactos_colaborador(id_colaborador: int) -> dict[str, Any]:
+    async def listar_contactos_colaborador(
+        id_colaborador: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os meios de contacto (telefones, emails) do próprio
         colaborador (`GET /entities/employees/{id}/contacts`). Não é o
         domínio Contactos (pessoas de contacto genéricas): para esse,
@@ -114,18 +136,34 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_colaborador: ID interno do colaborador (campo "id" de
                 `procurar_colaboradores`).
+            limit: máximo de resultados por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
             "contactos": lista de {"id", "contact_type" (ex. "email",
             "mobile"), "contact" (o valor), "preferential" (bool),
             "is_billing"/"is_commercial"/"is_technical"/"is_whatsapp"/
-            "is_salary" (categorias), "send_email"}.
+            "is_salary" (categorias), "send_email"}; "pagina", "por_pagina",
+            "tem_mais".
         """
-        response = await client.get(f"/entities/employees/{id_colaborador}/contacts")
-        return {"contactos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/employees/{id_colaborador}/contacts",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "contactos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
-    async def listar_campos_extra_colaborador(id_colaborador: int) -> dict[str, Any]:
+    async def listar_campos_extra_colaborador(
+        id_colaborador: int,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
         """Lista os campos extra (personalizados) definidos para
         colaboradores, com o valor preenchido neste colaborador (`GET
         /entities/employees/{id}/extra-fields`).
@@ -133,12 +171,24 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             id_colaborador: ID interno do colaborador (campo "id" de
                 `procurar_colaboradores`).
+            limit: máximo de campos por página (omissão da API: 50).
+            page: número da página, a partir de 1.
 
         Returns:
-            "campos": lista no formato de `listar_campos_extra_cliente`.
+            "campos": lista no formato de `listar_campos_extra_cliente`;
+            "pagina", "por_pagina", "tem_mais".
         """
-        response = await client.get(f"/entities/employees/{id_colaborador}/extra-fields")
-        return {"campos": response.get("data", [])}
+        response = await client.get(
+            f"/entities/employees/{id_colaborador}/extra-fields",
+            params=parametros_pagina(limit, page),
+        )
+        meta = response.get("meta", {})
+        return {
+            "campos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def criar_colaborador(

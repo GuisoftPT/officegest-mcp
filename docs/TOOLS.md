@@ -8,11 +8,11 @@ disponíveis quando o agente os ativa (`ativar_grupo_tools`) ou com
 `OFFICEGEST_TOOLSETS`. A descrição completa de cada tool (parâmetros,
 respostas, avisos) é a que o agente recebe e está no docstring da função.
 
-**462 tools no total.**
+**466 tools no total.**
 
 | Grupo | Tools | Ativo por omissão | Conteúdo |
 |---|---|---|---|
-| [clientes](#clientes) | 18 | sim | Clientes: pesquisa, ficha, moradas, saldo, dívidas, preços e histórico. |
+| [clientes](#clientes) | 22 | sim | Clientes: pesquisa, ficha, moradas, contactos, saldo, dívidas, preços e histórico. |
 | [entidades](#entidades) | 44 | a pedido | Fornecedores, colaboradores, prospects, comerciais e contactos. |
 | [stock](#stock) | 80 | a pedido | Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos. |
 | [compras](#compras) | 15 | a pedido | Documentos e rascunhos de compra; relatórios de compras e do que devemos. |
@@ -37,20 +37,24 @@ respostas, avisos) é a que o agente recebe e está no docstring da função.
 
 ## clientes
 
-Clientes: pesquisa, ficha, moradas, saldo, dívidas, preços e histórico.
+Clientes: pesquisa, ficha, moradas, contactos, saldo, dívidas, preços e histórico.
 
 | Tool | Tipo | O que faz |
 |---|---|---|
 | `atualizar_campos_extra_cliente` | escrita | Preenche ou altera campos extra (personalizados) de um cliente (`PATCH /entities/customers/{id}/extra-fields`). |
 | `atualizar_cliente` | escrita | Altera parcialmente a ficha de um cliente existente (`PATCH /entities/customers/{id}`). |
+| `atualizar_contacto_cliente` | escrita | Altera um contacto de um cliente (`POST /entities/customers/{id}/contacts/update`). |
+| `atualizar_contacto_principal_cliente` | escrita | Torna um contacto o principal do seu tipo no cliente (`POST /entities/customers/{id}/contacts/set-main`); o anterior deixa de o ser. |
 | `atualizar_morada_cliente` | escrita | Altera parcialmente uma morada adicional de um cliente (`PATCH /entities/customers/{id}/addresses/{id_morada}`). |
 | `criar_cliente` | escrita | Cria um cliente novo (`POST /entities/customers`). |
+| `criar_contacto_cliente` | escrita | Acrescenta um contacto (telefone, email, site ou rede social) a um cliente (`POST /entities/customers/{id}/contacts`). |
 | `criar_morada_cliente` | escrita | Adiciona uma morada adicional (ex. |
 | `listar_areas_negocio_cliente` | leitura | Lista as áreas de negócio associadas a um cliente (`GET /entities/customers/{id}/business-areas`). |
 | `listar_campos_extra_cliente` | leitura | Lista os campos extra (personalizados) definidos para clientes, com o valor de cada um neste cliente (`GET /entities/customers/{id}/extra-fields`). |
 | `listar_clientes` | leitura | Lista clientes com filtros por campo e operador — pesquisa parcial ("contém", "começa por"), intervalos de datas, listas de IDs —, por nome (`GET /entities/customers`). |
+| `listar_contactos_cliente` | leitura | Lista os contactos (telefones, emails, sites, redes sociais) de um cliente, com o principal de cada tipo e os usos (faturação, comercial, técnico, WhatsApp, envio de documentos) (`GET /entities/customers/{id}/contacts`). |
 | `listar_dividas_cliente` | leitura | Lista os documentos por pagar de um cliente, com valor em falta e dias de atraso (`GET /entities/customers/{id}/debits`). |
-| `listar_historico_documentos_cliente` | leitura | Lista os movimentos de conta corrente de um cliente, documento a documento (faturas, recibos, notas de crédito...), com débito, crédito e saldo acumulado (`GET /entities/customers/{id}/movements`). |
+| `listar_historico_documentos_cliente` | leitura | Lista os movimentos de conta corrente de um cliente, documento a documento (faturas, recibos, notas de crédito...), do mais recente para o mais antigo, com débito, crédito e saldo acumulado (`GET /entities/customers/{id}/movements`). |
 | `listar_moradas_cliente` | leitura | Lista as moradas adicionais de um cliente (ex. |
 | `listar_tabela_precos_cliente` | leitura | Lista as regras de preço especiais configuradas para um cliente (preços ou descontos por artigo, família, marca ou condição de pagamento) (`GET /entities/customers/{id}/prices`). |
 | `obter_cliente` | leitura | Devolve a ficha de um cliente pelo ID interno, com a morada principal (`GET /entities/customers/{id}`). |
@@ -108,7 +112,7 @@ Fornecedores, colaboradores, prospects, comerciais e contactos.
 | `procurar_colaboradores` | leitura | Pesquisa colaboradores — funcionários da empresa, incluindo mecânicos e utilizadores do Officegest (`GET /entities/employees`). |
 | `procurar_comerciais` | leitura | Pesquisa comerciais — vendedores/agentes comerciais a quem se atribuem vendas e zonas (`GET /entities/sellers`). |
 | `procurar_contactos` | leitura | Pesquisa contactos — pessoas de contacto genéricas (agenda), que podem existir soltas ou associadas a clientes, fornecedores, prospects, etc. |
-| `procurar_fornecedores` | leitura | Pesquisa fornecedores por nome, NIF ou estado, com paginação (`GET /entities/suppliers`). |
+| `procurar_fornecedores` | leitura | Pesquisa fornecedores por nome, NIF, estado ou outros campos, com paginação (`GET /entities/suppliers`). |
 | `procurar_prospects` | leitura | Pesquisa prospects — potenciais clientes (leads) ainda sem ficha de cliente (`GET /entities/prospects`). |
 
 ## stock
@@ -160,15 +164,15 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 | `listar_campos_extra_artigo` | leitura | Grupos de campos extra de um artigo e o valor de cada campo (`GET /stocks/articles/{id}/extra-fields`). |
 | `listar_complementares_artigo` | leitura | Lista os artigos complementares de um artigo, sugeridos como venda adicional (`GET /stocks/articles/{id}/complementaries`). |
 | `listar_composicao_artigo` | leitura | Lista os conjuntos (sets) em que um artigo entra como componente (`GET /stocks/articles/{id}/sets`). |
-| `listar_contagens_stock` | leitura | Lista as contagens de inventário (contagens físicas de stock num armazém) e o seu estado (`GET /stocks/recounts`). |
+| `listar_contagens_stock` | leitura | Lista as contagens de inventário (contagens físicas de stock num armazém) e o seu estado, com filtro por armazém, estado, datas e âmbito (`GET /stocks/recounts`). |
 | `listar_equivalentes_artigo` | leitura | Lista os artigos equivalentes/substitutos de um artigo (`GET /stocks/articles/{id}/equivalents`). |
-| `listar_familias` | leitura | Lista todas as famílias de artigos, o 1.º nível da hierarquia família > subfamília > sub-subfamília (`GET /stocks/families`). |
+| `listar_familias` | leitura | Lista as famílias de artigos, o 1.º nível da hierarquia família > subfamília > sub-subfamília (`GET /stocks/families`). |
 | `listar_fornecedores_artigo` | leitura | Lista os fornecedores associados a um artigo, útil para comparar preços de compra (`GET /stocks/articles/{id}/suppliers`). |
 | `listar_kits_artigo` | leitura | Lista os componentes de um kit de venda (`GET /stocks/articles/{id}/kits`): que artigos o formam e em que quantidade. |
 | `listar_lotes_artigo` | leitura | Lista os lotes de um artigo (`GET /stocks/articles/{id}/lots`); só se aplica a artigos com `use_lots: true` (ver `obter_artigo`). |
 | `listar_marcas_artigo` | leitura | Lista as marcas de artigos (`GET /stocks/brands`). |
 | `listar_modelos_etiqueta` | leitura | Lista os modelos de etiqueta para impressão de códigos de barras de artigos (`GET /stocks/label-templates`). |
-| `listar_movimentos_stock` | leitura | Lista os cabeçalhos dos movimentos de stock (entradas, saídas, transferências), opcionalmente só de um artigo (`GET /stocks/movements`). |
+| `listar_movimentos_stock` | leitura | Lista os cabeçalhos dos movimentos de stock (entradas, saídas, transferências), com filtro por tipo, armazém e datas (`GET /stocks/movements`). |
 | `listar_notas_artigo` | leitura | Lista as notas internas de um artigo (`GET /stocks/articles/{id}/notes`). |
 | `listar_numeros_serie_artigo` | leitura | Lista os números de série de um artigo (`GET /stocks/articles/{id}/serial-numbers`); só se aplica a artigos com `use_serial_numbers: true` (ver `obter_artigo`). |
 | `listar_prefixos_codigo_barras` | leitura | Lista os prefixos de código de barras configurados, usados para gerar códigos internos por categoria/série de artigos (`GET /stocks/barcode-prefixes`). |
@@ -182,7 +186,7 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 | `listar_unidades_medida` | leitura | Lista as unidades de medida (`GET /stocks/measurement-units`). |
 | `obter_artigo` | leitura | Ficha completa de um artigo pela referência: preços, stock total, unidade de medida e IVA (`GET /stocks/articles/{id}`). |
 | `obter_artigos_tecdoc` | leitura | Nome, marca, códigos de barras e imagem de artigos do catálogo TecDoc pelos IDs TecDoc (`GET /stocks/tecdoc/articles`). |
-| `obter_configuracao_precos_artigo` | leitura | Configuração de preços própria de um artigo (`GET /stocks/articles/{id}/prices-config`), ou null se não tiver nenhuma. |
+| `obter_configuracao_precos_artigo` | leitura | Regra da tabela de preços que vale para um artigo, por omissão a geral e, com classificação, condição de pagamento ou data, a desse contexto (`GET /stocks/articles/{id}/prices-config`); null se nenhuma se aplicar. |
 | `obter_contagem_stock` | leitura | Detalhe de uma contagem de inventário, com as linhas registadas e o armazém preenchido (`GET /stocks/recounts/{id}`). |
 | `obter_familia` | leitura | Detalhe de uma família de artigos pelo código (`GET /stocks/families/{id}`). |
 | `obter_foto_artigo` | leitura | Foto de um artigo: link direto, tipo e tamanho (`GET /stocks/articles/{id}/image`). |
@@ -193,7 +197,7 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 | `obter_subfamilia` | leitura | Detalhe de uma subfamília, identificada pelo par família + subfamília (`GET /stocks/families/{id}/subfamilies/{sub}`). |
 | `obter_subsubfamilia` | leitura | Detalhe de uma sub-subfamília, identificada pelos três códigos (`GET /stocks/families/{id}/subfamilies/{sub}/subsubfamilies/{subsub}`). |
 | `obter_unidade_medida` | leitura | Detalhe de uma unidade de medida pelo código (`GET /stocks/measurement-units/{id}`). |
-| `procurar_artigos` | leitura | Pesquisa artigos por texto parcial (na referência, descrição ou código de barras), referência exata, descrição exata, família ou estado e devolve campos resumidos (`GET /stocks/articles/search`). |
+| `procurar_artigos` | leitura | Pesquisa artigos por texto parcial (na referência, descrição ou código de barras), referência exata, descrição exata, código de barras, família ou estado e devolve campos resumidos (`GET /stocks/articles/search`). |
 | `procurar_equivalentes_tecdoc` | leitura | Artigos que o catálogo TecDoc considera equivalentes a uma referência, com o código do artigo no Officegest quando já existe (`GET /stocks/tecdoc/equivalents`). |
 | `remover_componente_kit` | **eliminação/anulação** | Remove uma linha de componente de um kit de venda (`DELETE /stocks/articles/{id}/kits/{linha}`). |
 | `remover_grupo_campos_extra_artigo` | **eliminação/anulação** | Desassocia um grupo de campos extra de um artigo e APAGA os valores desses campos nesse artigo (`DELETE /stocks/articles/{id}/extra-fields/{grupo}`). |
@@ -229,7 +233,7 @@ Documentos de venda, recibos, rascunhos, anulações e relatórios de vendas, ma
 | `adicionar_registo_acao_documento` | escrita | Acrescenta uma entrada ao registo de ações (log) de um documento de venda (`POST /sales/action-log`), ex. |
 | `anular_documento_venda` | **eliminação/anulação** | Anula um documento de venda inteiro (`PATCH /sales/documents/{tipo}/{numero}/delete`): fica com "state" "ANU" e "is_canceled" true, mas o registo mantém-se (trilho de auditoria). |
 | `anular_recibo` | **eliminação/anulação** | Anula um recibo e reverte o pagamento que registou (`PATCH /sales/receipts/{tipo}/{numero}/cancel`): o recibo fica com "state" "ANU" e "canceled" true, e os documentos que pagou voltam a `listar_pagamentos_pendentes` com "amount_paid" 0. |
-| `atualizar_documento_venda` | escrita | Altera campos do cabeçalho de um documento de venda, ex. |
+| `atualizar_documento_venda` | escrita | Marca um documento de venda como integrado, ou não, num sistema externo (ex. |
 | `atualizar_estado_documento_venda` | escrita | Muda o estado de um documento de venda, ex. |
 | `clonar_documento_venda` | escrita | Emite um documento de venda NOVO e independente com as linhas (e descontos) de um existente, opcionalmente noutra série, tipo ou cliente (`POST /sales/documents/{tipo}`) — ex. |
 | `criar_documento_venda` | escrita | Emite um documento de venda final — fatura, orçamento, encomenda, guia, etc. |
@@ -239,26 +243,26 @@ Documentos de venda, recibos, rascunhos, anulações e relatórios de vendas, ma
 | `criar_recibo` | escrita | Regista o pagamento de um ou mais documentos de venda emitindo um recibo (`POST /sales/receipts/{tipo}`). |
 | `eliminar_rascunho_venda` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE um rascunho de venda (`DELETE /sales/drafts/{tipo}/{numero}`). |
 | `enviar_documento_transporte_at` | escrita | Comunica um documento de transporte (guia) à Autoridade Tributária (`POST /sales/documents/{tipo}/{numero}/at-stock-movement`); a API valida antes se o documento pode ser comunicado. |
-| `listar_documentos_venda` | leitura | Lista documentos de venda de UM tipo, com filtro por cliente, estado ou número legível (`GET /sales/documents/{tipo}`). |
+| `listar_documentos_venda` | leitura | Lista documentos de venda de UM tipo, com filtro por cliente, estado, número legível, série, datas, matrícula ou referência (`GET /sales/documents/{tipo}`). |
 | `listar_lancamentos_diretos` | leitura | Lista os lançamentos diretos de conta corrente de clientes, documentos "DCC" ou "DCF" (`GET /sales/direct-entry/{tipo}`), com total, valor pago e valor pendente. |
 | `listar_linhas_validacao_documento` | leitura | Lista as linhas de um documento de venda com a quantidade faturada, já validada e pendente de picking/expedição (`GET /sales/document-validations/{numero}/lines`). |
 | `listar_pagamentos_pendentes` | leitura | Lista os documentos de venda por liquidar (faturas, notas de crédito/débito) com o saldo pendente somado por moeda (`GET /sales/pending-payment`). |
 | `listar_proximos_estados_documento_venda` | leitura | NÃO devolve o estado atual: lista as transições de estado possíveis a partir do estado em que o documento está (`GET /sales/documents/{tipo}/{numero}/status`) — ex. |
-| `listar_rascunhos_venda` | leitura | Lista rascunhos de venda de um tipo (`GET /sales/drafts/{tipo}`). |
-| `listar_recibos` | leitura | Lista recibos de um tipo (`GET /sales/receipts/{tipo}`), sem filtro por cliente. |
+| `listar_rascunhos_venda` | leitura | Lista rascunhos de venda de um tipo, com filtro por cliente, datas ou matrícula (`GET /sales/drafts/{tipo}`). |
+| `listar_recibos` | leitura | Lista recibos de um tipo, com filtro por cliente, estado ou datas (`GET /sales/receipts/{tipo}`). |
 | `listar_registo_acoes_documento` | leitura | Lista o registo de ações (log) de um documento de venda: quem fez o quê e quando, do mais recente para o mais antigo (`GET /sales/action-log`). |
 | `listar_tipos_documento` | leitura | Lista os códigos de tipo de documento de venda deste tenant (`GET /sales/documents`) — o campo "type" é o `tipo` das restantes tools de Vendas. |
 | `listar_tipos_documento_simplificado` | leitura | Lista os tipos de documento aceites na criação simplificada de documentos de venda (`GET /sales/dtypes-lite`): o "dtype" de cada um é o `tipo` de `criar_documento_venda_simplificado`. |
 | `listar_tipos_rascunho_venda` | leitura | Lista os tipos de documento aceites para rascunhos de venda (`GET /sales/drafts`). |
 | `listar_tipos_recibo` | leitura | Lista os tipos de recibo (`GET /sales/receipts`), normalmente "R" (recibo) e "RE" (Receipt Reversal). |
-| `listar_validacoes_documentos` | leitura | Lista documentos de venda com o resumo da validação de picking/expedição — quanto da mercadoria faturada já foi fisicamente separada/lida (`GET /sales/document-validations`). |
-| `obter_documento_venda` | leitura | Obtém um documento de venda completo — cabeçalho, estado atual e linhas (`GET /sales/documents/{tipo}/{numero}`). |
+| `listar_validacoes_documentos` | leitura | Lista documentos de venda em aberto com o resumo da validação de picking/expedição — quanto da mercadoria faturada já foi fisicamente separada/lida (`GET /sales/document-validations`). |
+| `obter_documento_venda` | leitura | Obtém um documento de venda completo — cabeçalho, estado atual e linhas (`GET /sales/documents/{tipo}/{numero}`) — e, a pedido, o link do PDF. |
 | `obter_objetivo_mensal_vendas` | leitura | Objetivo de vendas de um mês e quanto já foi vendido face a ele (`GET /sales/reports/monthly-goal`) — responde a "estamos a cumprir o objetivo?". |
-| `obter_rascunho_venda` | leitura | Obtém um rascunho de venda completo, com cabeçalho e linhas (`GET /sales/drafts/{tipo}/{numero}`). |
-| `obter_recibo` | leitura | Obtém um recibo completo, incluindo os documentos que pagou (`GET /sales/receipts/{tipo}/{numero}`). |
+| `obter_rascunho_venda` | leitura | Obtém um rascunho de venda completo, com cabeçalho e linhas (`GET /sales/drafts/{tipo}/{numero}`), e, a pedido, o link do PDF. |
+| `obter_recibo` | leitura | Obtém um recibo completo, incluindo os documentos que pagou (`GET /sales/receipts/{tipo}/{numero}`), e, a pedido, o link do PDF. |
 | `relatorio_artigos_mais_vendidos` | leitura | Artigos mais vendidos por total líquido (sem IVA) em TODO o histórico — a API não aceita janela de datas, por isso não serve para "os mais vendidos este mês" (`GET /sales/reports/top-selling-articles`). |
 | `relatorio_artigos_por_documento_venda` | leitura | Linhas de artigo vendidas num período — uma por linha de documento, com documento, cliente, artigo, quantidade e total sem IVA (`GET /sales/reports/articles-by-document`), paginadas. |
-| `relatorio_documentos_venda` | leitura | Lista documentos de venda de TODOS os tipos, incluindo Ordens de Serviço ("OS"), com filtro por intervalo de datas e por tipos, paginado (`GET /sales/reports/documents`). |
+| `relatorio_documentos_venda` | leitura | Lista documentos de venda de TODOS os tipos, incluindo Ordens de Serviço ("OS"), com filtros por datas, tipos, cliente, série, anulação, vencimento, comercial e colaborador, paginado, do mais recente para o mais antigo (`GET /sales/reports/documents`). |
 | `relatorio_documentos_venda_recentes` | leitura | Documentos de venda que atualizam conta corrente dos últimos N dias a contar de hoje, pela data do documento ou de registo, incluindo anulados com o respetivo estado (`GET /sales/reports/daily-documents`) — para "o que se faturou nos últimos dias". |
 | `relatorio_faturas_clientes_por_liquidar` | leitura | Faturas de clientes ainda não totalmente pagas, uma linha por fatura, com valor pendente e vencimento (`GET /sales/reports/customer-invoices-due`) — para "que faturas estão por receber ou vencidas". |
 | `relatorio_geral_documentos_detalhado` | leitura | Os documentos de venda de um período, um a um, com tipo, número, série, data, cliente e totais, opcionalmente agrupados (`GET /sales/reports/general-documents/detailed`) — o relatório "Geral Documentos" do OfficeGest em modo detalhado. |
@@ -301,7 +305,7 @@ Marcações CRM, categorias, tipos de tarefa, oportunidades e plano de atividade
 | `listar_categorias_marcacao` | leitura | Lista as categorias de marcação da agenda CRM (ex. |
 | `listar_marcacoes` | leitura | Lista as marcações da agenda CRM (agenda geral) num intervalo de datas ou por pesquisa de texto (`GET /crm/appointments`). |
 | `listar_oportunidades_negocio` | leitura | Lista as oportunidades de negócio abertas (não concluídas), por designação, com fase, campanha e entidade (`GET /crm/business-opportunities`). |
-| `listar_proximas_marcacoes` | leitura | Lista as próximas marcações CRM ainda não concluídas a partir de uma data (omissão: hoje), sem data de fim, por ID descendente (`GET /crm/appointments/upcoming`). |
+| `listar_proximas_marcacoes` | leitura | Lista as próximas marcações CRM ainda não concluídas a partir de uma data (omissão: hoje), por ID descendente ou por data de início (`GET /crm/appointments/upcoming`). |
 | `listar_tipos_tarefa` | leitura | Lista os tipos de tarefa do CRM (ex. |
 | `obter_categoria_marcacao` | leitura | Devolve uma categoria de marcação da agenda CRM pelo código (`GET /crm/support/appointment-categories/{id}`). |
 | `obter_marcacao` | leitura | Devolve uma marcação da agenda CRM pelo ID (`GET /crm/appointments/{id}`). |
@@ -365,7 +369,7 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `eliminar_nota_ordem_servico` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE uma nota de uma Ordem de Serviço (OS) (`DELETE /workshop/service-orders/{numero}/notes/{id}`). |
 | `identificar_viatura` | escrita | Recomendada para "que carro é a matrícula X?" quando a viatura pode não estar registada: devolve marca, modelo, versão, combustível, VIN e km (`POST /workshop/vehicles/plate`). |
 | `ler_matricula_imagem` | escrita | Lê a matrícula de uma fotografia de viatura com o serviço de OCR do Officegest (`POST /workshop/vehicles/plate-readings`) e diz se a viatura já está registada. |
-| `listar_agenda_oficina` | leitura | Agenda da oficina (`GET /workshop/schedules`): eventos com data e hora separadas e, quando existe, ligação à Ordem de Serviço ("os_num"). |
+| `listar_agenda_oficina` | leitura | Agenda da oficina (`GET /workshop/schedules`): eventos de clientes com data e hora separadas e, quando existe, a Ordem de Serviço ligada. |
 | `listar_anexos_processo` | leitura | Anexos (fotos, vídeos, documentos) de um processo de oficina, com link direto assinado (`GET /workshop/processes/{id}/attachments`). |
 | `listar_artigos_aplicados_viatura` | leitura | Recomendada para "que peças/serviços já foram aplicados nesta viatura?": junta o histórico já faturado com as linhas das Ordens de Serviço ainda abertas da mesma viatura (`GET /workshop/vehicles/{matricula}/articles` + `GET /workshop/service-orders` filtrado por matrícula). |
 | `listar_avisos_manutencao` | leitura | Avisos de manutenção configurados por viatura, com km ou data limite (ex. |
@@ -376,7 +380,7 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `listar_estados_processo` | leitura | Estados possíveis de um processo de oficina, com descrição legível e contagem de processos (`GET /workshop/processes/statuses`). |
 | `listar_estados_sinistro` | leitura | Estados de sinistro configurados, pela ordem de apresentação (`GET /workshop/claims/statuses`). |
 | `listar_geracoes_viatura` | leitura | Gerações de viatura configuradas (ex. |
-| `listar_historico_artigos_viatura` | leitura | Histórico de peças e mão-de-obra já faturadas a uma viatura, com documento, data e km (`GET /workshop/vehicles/{matricula}/articles`). |
+| `listar_historico_artigos_viatura` | leitura | Histórico de peças e mão-de-obra de uma viatura, com documento, data e km (`GET /workshop/vehicles/{matricula}/articles`): primeiro as linhas de documentos de venda, depois as linhas extra de OS não anuladas ("operation_type" "OS"). |
 | `listar_imagens_ordem_servico` | leitura | Imagens associadas a uma Ordem de Serviço (OS) (`GET /workshop/service-orders/{numero}/images`). |
 | `listar_imagens_processo` | leitura | Imagens de um processo de oficina (`GET /workshop/processes/{id}/images`). |
 | `listar_intervencoes` | leitura | Catálogo de intervenções da oficina — o preçário de mão-de-obra e serviços, com tempo estimado (`GET /workshop/interventions`). |
@@ -414,7 +418,7 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `obter_parametros_oficina` | leitura | Configuração da agenda e das Ordens de Serviço deste tenant (`GET /workshop/parameters`): horário de funcionamento, dias úteis, checklists por omissão, artigo de mão-de-obra, etc. |
 | `obter_plano_marcacao_oficina` | leitura | Propõe os horários de uma ou mais marcações de oficina sem gravar nada (`POST /workshop/appointments/plan`, só consulta). |
 | `obter_processo` | leitura | Detalhe de um processo de oficina (`GET /workshop/processes/{id}`). |
-| `obter_resumo_financeiro_ordem_servico` | leitura | Total agregado dos documentos financeiros de uma Ordem de Serviço (OS) (`GET /workshop/service-orders/{numero}/flow-docs`). |
+| `obter_resumo_financeiro_ordem_servico` | leitura | Soma dos totais dos documentos financeiros não anulados de uma Ordem de Serviço (OS) (`GET /workshop/service-orders/{numero}/flow-docs`), um por fatura/documento ligado. |
 | `obter_sinistro` | leitura | Detalhe de um sinistro de seguradora tratado pela oficina, incluindo estado, viatura e cliente (`GET /workshop/claims/{id}`). |
 | `obter_tempo_alocado_oficina` | leitura | Capacidade e tempo já marcado na oficina para os próximos 5 dias úteis a partir de `inicio`, por departamento ou para um mecânico (`GET /workshop/appointments/allocated-time`): responde a "temos espaço para marcar esta semana?". |
 | `obter_versao_viatura` | leitura | Detalhe de uma versão/motorização de viatura (`GET /workshop/versions/{id}`). |
@@ -444,7 +448,7 @@ Férias e ausências de colaboradores.
 |---|---|---|
 | `criar_ausencia` | escrita | Regista uma ausência (falta, baixa, ...) de um colaborador num dia (`POST /hr/absences`). |
 | `criar_dia_ferias` | escrita | Marca um dia de férias (inteiro ou meio dia) a um colaborador (`POST /hr/vacations`). |
-| `eliminar_ausencia` | **eliminação/anulação** | Apaga uma ausência de um colaborador (`DELETE /hr/absences`), indicada pelo dia e pelo tipo. |
+| `eliminar_ausencia` | **eliminação/anulação** | Apaga uma ausência de um colaborador (`DELETE /hr/absences`), indicada pelo colaborador, dia e tipo, ou pelo ID devolvido por `criar_ausencia`. |
 | `eliminar_dia_ferias` | **eliminação/anulação** | Desmarca um dia de férias de um colaborador (`DELETE /hr/vacations`). |
 | `listar_ausencias` | leitura | Lista ausências de colaboradores num intervalo de datas, opcionalmente de um só colaborador (`GET /hr/absences`). |
 | `listar_ferias` | leitura | Lista férias marcadas de colaboradores num intervalo de datas, opcionalmente de um só colaborador (`GET /hr/vacations`). |
@@ -455,7 +459,7 @@ Centros de custo.
 
 | Tool | Tipo | O que faz |
 |---|---|---|
-| `atualizar_centro_custo` | escrita | Atualiza parcialmente um centro de custo (`PUT /accounting/cost-centers/{code}`): apesar do verbo PUT, só os campos indicados mudam. |
+| `atualizar_centro_custo` | escrita | Atualiza parcialmente um centro de custo (`PUT /accounting/cost-centers/{code}`): só os campos indicados mudam (a tool completa o nome e a data de início atuais quando a API os exige). |
 | `criar_centro_custo` | escrita | Cria um centro de custo da contabilidade (`POST /accounting/cost-centers`). |
 | `listar_centros_custo` | leitura | Lista os centros de custo da contabilidade (`GET /accounting/cost-centers`). |
 | `obter_centro_custo` | leitura | Obtém um centro de custo pelo código (`GET /accounting/cost-centers/{code}`). |
@@ -466,8 +470,8 @@ Anexos e categorias de anexos.
 
 | Tool | Tipo | O que faz |
 |---|---|---|
-| `atualizar_anexo` | escrita | Altera os metadados de um anexo geral — descrição, categoria, entidade ligada, público/privado (`PATCH /attachments/{id}`); só os campos indicados mudam. |
-| `atualizar_categoria_anexo` | escrita | Renomeia uma categoria de anexo (`PATCH /attachments/categories/{id}`). |
+| `atualizar_anexo` | escrita | Altera os metadados de um anexo geral — descrição, categoria, entidade, documento ou viatura ligados, público/privado (`PATCH /attachments/{id}`); só os campos indicados mudam. |
+| `atualizar_categoria_anexo` | escrita | Renomeia, ativa ou desativa uma categoria de anexo (`PATCH /attachments/categories/{id}`); só os campos indicados mudam. |
 | `criar_anexo` | escrita | Faz upload de um ficheiro como anexo geral do Officegest, opcionalmente ligado a uma entidade (ex. |
 | `criar_categoria_anexo` | escrita | Cria uma categoria de anexo (`POST /attachments/categories`). |
 | `listar_anexos` | leitura | Lista os anexos gerais (ficheiros, imagens, documentos) do Officegest, opcionalmente só os ligados a uma entidade ou artigo (`GET /attachments`). |
@@ -514,14 +518,14 @@ Tabelas de apoio (países, IVA, pagamentos, séries, motivos, estados...).
 
 | Tool | Tipo | O que faz |
 |---|---|---|
-| `atualizar_serie_documento` | escrita | Altera parcialmente uma série de documentos existente, incluindo ativá-la ou desativá-la (`PATCH /tables/document-series/{id}`). |
-| `criar_serie_documento` | escrita | Cria uma série de documentos (`POST /tables/document-series`). |
+| `atualizar_serie_documento` | escrita | Altera parcialmente uma série de documentos existente (`PATCH /tables/document-series/{id}`). |
+| `criar_serie_documento` | escrita | Cria uma série de documentos, já ativa (`POST /tables/document-series`). |
 | `criar_setor_atividade` | escrita | Cria um setor de atividade económica, usado na ficha das entidades (`POST /tables/activity-sectors`). |
 | `listar_configuracao_tipos_documento` | leitura | Lista os tipos de documento com as regras de comportamento de cada um (`GET /tables/document-types`): se é de compra, mexe em stock ou em conta corrente, é débito/crédito, entra no SAF-T, se pode ser criado pela API. |
 | `listar_contas_bancarias` | leitura | Lista as contas bancárias da própria empresa, com banco, moeda, tipo e saldo de abertura (`GET /tables/bank-accounts`). |
 | `listar_estados_documento` | leitura | Lista os estados possíveis de cada tipo de documento de venda/ compra, para traduzir o campo `state` (ex. |
 | `listar_motivos_documento` | leitura | Lista o catálogo de motivos de anulação de documentos/recibos e de Notas de Crédito (`GET /tables/document-reasons`). |
-| `listar_series_documento` | leitura | Lista as séries de documentos, ex. |
+| `listar_series_documento` | leitura | Lista as séries de documentos ativas, ex. |
 | `listar_tabela_apoio` | leitura | Lista uma tabela de apoio do Officegest, para obter o código ou ID a usar noutras tools (`GET /tables/...`). |
 | `obter_registo_tabela_apoio` | leitura | Devolve um registo de uma tabela de apoio pelo código, para traduzir um código visto noutro registo (ex. |
 | `relatorio_saldos_bancarios` | leitura | Devolve o saldo atual (fim do dia de hoje) de todas as contas bancárias ativas da empresa, agrupado por banco (`GET /banks/reports/balances`). |
@@ -541,7 +545,7 @@ EcoAuto: processos de abate e desmantelamento de viaturas, peças e checklists.
 | `eliminar_foto_ecoauto` | **eliminação/anulação** | Remove uma foto da galeria EcoAuto de todos os processos ou componentes a que está associada e apaga o ficheiro quando deixa de estar em uso (`DELETE /ecoauto/gallery/{type}/photos/{attachment}`). |
 | `listar_checklist_ecoauto` | leitura | Lista os itens da checklist de receção EcoAuto e, com um processo, o valor de conformidade de cada item nesse processo (`GET /ecoauto/checklists`). |
 | `listar_fotos_ecoauto` | leitura | Lista as fotos de um processo ou de um componente EcoAuto, a foto principal primeiro (`GET /ecoauto/gallery/{type}/{id}`). |
-| `listar_processos_ecoauto` | leitura | Lista processos de abate/desmantelamento de viaturas do EcoAuto, com filtros (`GET /ecoauto/processes`). |
+| `listar_processos_ecoauto` | leitura | Lista processos de abate/desmantelamento de viaturas do EcoAuto, com filtros (`GET /ecoauto/processes`); os processos eliminados nunca aparecem. |
 | `listar_tabela_apoio_ecoauto` | leitura | Lista uma tabela de apoio do EcoAuto, para obter os IDs a usar noutras tools (`GET /ecoauto/lookups/...`, `GET /ecoauto/parts/...`, `GET /ecoauto/checklists/values`). |
 | `obter_desmantelamento_processo_ecoauto` | leitura | Devolve a árvore de desmantelamento de um processo EcoAuto: o processo, a viatura e os componentes agrupados por categoria (`GET /ecoauto/processes/{process}/dismantlement`). |
 | `obter_processo_ecoauto` | leitura | Devolve o detalhe de um processo de abate EcoAuto, pelo ID ou pelo código de barras impresso no processo (`GET /ecoauto/processes/{process}` ou `GET /ecoauto/processes/barcode/{barcode}`). |
