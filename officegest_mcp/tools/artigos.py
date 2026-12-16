@@ -15,6 +15,7 @@ from ._shared import (
     executar_eliminacao,
     mesclar_extra,
     nao_encontrado,
+    normalizar_series_lote,
     obter_ou_404,
     registar_tools_eliminacao,
     simular_escrita,
@@ -61,6 +62,18 @@ def _linha_tabela_precos(linha: Any) -> Any:
 def _parametros(**valores: Any) -> dict[str, Any]:
     """Parâmetros de pesquisa sem os omitidos (`None`)."""
     return {chave: valor for chave, valor in valores.items() if valor is not None}
+
+
+def _linhas_stock(linhas: list[Any]) -> list[Any]:
+    """Linhas de movimentos e contagens com os nomes que estas rotas usam:
+    "article_id" (aceita "idarticle"), "serial" e "lot" (aceita os nomes das
+    compras, "serialnumbers" e "lote")."""
+    linhas = [
+        {("article_id" if k == "idarticle" and "article_id" not in linha else k): v for k, v in linha.items()}
+        if isinstance(linha, dict) else linha
+        for linha in linhas
+    ]
+    return normalizar_series_lote(linhas, "serial", "lot")
 
 
 def _validar_lista_objetos(valores: list[Any], nome: str, exemplo: str) -> None:
@@ -278,8 +291,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             unidade_medida_id: código da unidade de medida (ex. "UN"), campo "id" de
                 `listar_unidades_medida`.
             extra: campos opcionais da API (ex. "selling_price", "cost_price",
-                "barcode"). Preços negativos são aceites sem validação;
-                "stock_quantity" é ignorado.
+                "barcode", "family_id"; "sub_family_id" exige "family_id", de
+                `listar_familias`/`listar_subfamilias`). Preços negativos são
+                aceites sem validação; "stock_quantity" é ignorado.
 
         Returns:
             O artigo criado, no formato de `obter_artigo`.
@@ -336,7 +350,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
             descricao: nova descrição; omitida mantém a atual.
             extra: outros campos da API a alterar (ex. "selling_price", "cost_price",
-                "barcode", "active").
+                "barcode", "active", "family_id"; "sub_family_id" exige
+                "family_id").
 
         Returns:
             O artigo completo, no formato de `obter_artigo`.
@@ -2344,8 +2359,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             tipo_movimento: código do tipo ("id" de `listar_tipos_movimento_stock`,
                 ex. "ER"); o campo "type" desse tipo diz se é E, S ou T.
             linhas: lista de {"article_id", "quantity" (> 0)} e, opcionais,
-                "lot", "serial", "cost_center", "value" (valor unitário; omitido =
-                preço de custo calculado pelo sistema).
+                "lot" (lote existente, ver `listar_lotes_artigo`), "serial"
+                (lista com um número de série por unidade, ex. ["SN1", "SN2"]),
+                "cost_center", "value" (valor unitário; omitido = preço de custo
+                calculado pelo sistema).
             id_armazem_entrada: armazém que recebe ("id" de `listar_armazens`).
             id_armazem_saida: armazém de onde sai.
             confirm: `False` (omissão) só simula; `True` regista o movimento.
@@ -2361,7 +2378,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             faltar lote/nº de série ou a quantidade não for positiva.
         """
         _validar_lista_objetos(linhas, "linhas", '[{"article_id": "REF-001", "quantity": 1}]')
-        linhas, repetidas = distinguir_linhas_repetidas(linhas, ())
+        linhas, repetidas = distinguir_linhas_repetidas(_linhas_stock(linhas), ())
         dados: dict[str, Any] = {
             "description": descricao,
             "movement_type_id": tipo_movimento,
@@ -3230,6 +3247,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "article_id" nem "barcode".
         """
         _validar_lista_objetos(linhas, "linhas", '[{"article_id": "REF-001", "quantity": 5}]')
+        linhas = _linhas_stock(linhas)
         for indice, linha in enumerate(linhas):
             if not (linha.get("article_id") or linha.get("barcode")):
                 raise ValueError(f"linhas[{indice}] precisa de 'article_id' ou 'barcode'.")

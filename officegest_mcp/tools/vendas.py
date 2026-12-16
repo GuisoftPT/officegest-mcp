@@ -21,6 +21,7 @@ from ._shared import (
     executar_eliminacao,
     mesclar_extra,
     nao_encontrado,
+    normalizar_series_lote,
     obter_ou_404,
     registar_tools_eliminacao,
     resolver_numero_documento,
@@ -193,6 +194,93 @@ def _validar_linhas_venda(linhas: list[dict[str, Any]]) -> None:
                 )
 
 
+def _preparar_series_isencao(linhas: list[Any], chave_isencao: str = "re") -> list[Any]:
+    """Séries e lote com os nomes que a API de vendas aceita
+    ("serialnumbers", "lote") e o motivo de isenção de IVA em texto (a API
+    recusa-o como número), aceitando "re" ou "vat_exemption_code"."""
+    linhas = normalizar_series_lote(linhas, "serialnumbers", "lote")
+    outra = "vat_exemption_code" if chave_isencao == "re" else "re"
+    resultado: list[Any] = []
+    for linha in linhas:
+        if isinstance(linha, dict) and (outra in linha or chave_isencao in linha):
+            linha = dict(linha)
+            valor = linha.pop(outra, None)
+            if linha.get(chave_isencao) is None:
+                linha[chave_isencao] = valor
+            if linha[chave_isencao] is not None:
+                linha[chave_isencao] = str(linha[chave_isencao]).strip()
+        resultado.append(linha)
+    return resultado
+
+
+_MAX_ARTIGOS_DIAGNOSTICO = 20
+
+
+async def _series_fora_de_stock(client: OfficegestClient, artigo: str, series: list[Any]) -> list[str]:
+    """Números de série do artigo que a API diz não estarem em stock."""
+    fora: list[str] = []
+    for serie in series[:_MAX_ARTIGOS_DIAGNOSTICO]:
+        try:
+            resposta = await client.get(
+                f"/stocks/articles/{artigo}/serial-numbers", params={"serial_number": str(serie)}
+            )
+        except (OfficegestAPIError, ValueError):
+            continue
+        registos = resposta.get("data") or []
+        if registos and not any(r.get("in_stock") for r in registos):
+            fora.append(str(serie))
+    return fora
+
+
+async def _diagnosticar_erro_linhas(
+    client: OfficegestClient, linhas: list[Any], erro: OfficegestAPIError
+) -> OfficegestAPIError:
+    """Perante o 422 genérico ("Error creating document"), consulta os
+    artigos das linhas e diz o que falta: números de série, lote ou motivo
+    de isenção. Sem nada a apontar, devolve o erro original."""
+    if erro.status_code != 422 or "Error creating document" not in str(erro):
+        return erro
+    em_falta: list[str] = []
+    vistos: set[str] = set()
+    for linha in linhas:
+        if not isinstance(linha, dict):
+            continue
+        artigo = str(linha.get("idarticle") or linha.get("article_id") or "")
+        if not artigo or artigo == "." or artigo in vistos or len(vistos) >= _MAX_ARTIGOS_DIAGNOSTICO:
+            continue
+        vistos.add(artigo)
+        try:
+            dados = (await client.get(f"/stocks/articles/{artigo}")).get("data", {})
+        except (OfficegestAPIError, ValueError):
+            continue
+        do_artigo = [
+            x for x in linhas
+            if isinstance(x, dict) and str(x.get("idarticle") or x.get("article_id")) == artigo
+        ]
+        if dados.get("use_serial_numbers") and any(not x.get("serialnumbers") for x in do_artigo):
+            em_falta.append(f"'{artigo}' usa números de série: cada linha leva \"serialnumbers\", um por unidade")
+        elif dados.get("use_serial_numbers"):
+            fora = await _series_fora_de_stock(
+                client, artigo, [s for x in do_artigo for s in x.get("serialnumbers") or []]
+            )
+            if fora:
+                em_falta.append(
+                    f"os números de série {', '.join(fora)} de '{artigo}' não estão em stock, e a "
+                    "API só os aceita em stock, mesmo numa devolução (uma NC de um artigo "
+                    "vendido com número de série tem de ser feita na aplicação)"
+                )
+        if dados.get("use_lots") and any(not x.get("lote") for x in do_artigo):
+            em_falta.append(f"'{artigo}' usa lotes: cada linha leva \"lote\" (ver listar_lotes_artigo)")
+    if not em_falta:
+        return erro
+    return OfficegestAPIError(
+        status_code=erro.status_code,
+        message=f"{erro} — provável causa: " + "; ".join(em_falta) + ".",
+        endpoint=erro.endpoint,
+        body=erro.body,
+    )
+
+
 def _resposta_simulacao(
     descricao_acao: str, payload: dict[str, Any], **extra: Any
 ) -> dict[str, Any]:
@@ -271,6 +359,74 @@ def _copiar_linha(
         for campo in ("number_ori", "type_ori", "line_ori"):
             if linha_original.get(campo) is not None:
                 linha[campo] = linha_original[campo]
+    return linha
+
+
+async def _mapa_taxas_iva(
+    client: OfficegestClient, linhas_originais: dict[Any, dict[str, Any]]
+) -> dict[Decimal, list[str]]:
+    """Códigos de IVA por taxa (`GET /tables/vats`). As linhas de um
+    documento trazem só a taxa ("vat"); sem o código, a linha copiada sairia
+    com o IVA da ficha do artigo. Vazio se nenhuma linha tiver taxa."""
+    if not any(linha.get("vat") is not None for linha in linhas_originais.values()):
+        return {}
+    try:
+        resposta = await client.get("/tables/vats", params={"limit": 250})
+    except OfficegestAPIError:
+        return {}
+    mapa: dict[Decimal, list[str]] = {}
+    for taxa in resposta.get("data") or []:
+        valor = _numero(taxa.get("value"))
+        if valor is not None and taxa.get("id") is not None:
+            mapa.setdefault(valor, []).append(str(taxa["id"]))
+    return mapa
+
+
+def _series_da_linha(linhas_originais: dict[Any, dict[str, Any]], numero_linha: Any) -> list[str]:
+    """Números de série de uma linha do original: a API acrescenta-os na
+    linha informativa seguinte ("NS: SN1;SN2")."""
+    try:
+        seguinte = linhas_originais.get(int(numero_linha) + 1)
+    except (TypeError, ValueError):
+        return []
+    descricao = str((seguinte or {}).get("description") or "")
+    if (seguinte or {}).get("idarticle") != "." or not descricao.startswith("NS:"):
+        return []
+    return [s.strip() for s in descricao[3:].split(";") if s.strip()]
+
+
+def _completar_linha_copiada(
+    linha: dict[str, Any],
+    pedido: dict[str, Any],
+    linha_original: dict[str, Any],
+    linhas_originais: dict[Any, dict[str, Any]],
+    mapa_iva: dict[Decimal, list[str]],
+    *,
+    series_do_original: bool,
+) -> dict[str, Any]:
+    """Acrescenta a uma linha copiada o IVA e o motivo de isenção do
+    original, e os números de série e o lote (do pedido ou, numa NC da
+    quantidade toda, os do original)."""
+    taxa = _numero(linha_original.get("vat"))
+    codigos = mapa_iva.get(taxa, []) if taxa is not None else []
+    if len(codigos) == 1:
+        linha["vatid"] = codigos[0]
+    if linha_original.get("re") not in (None, ""):
+        linha["re"] = str(linha_original["re"])
+    if pedido.get("lote") is not None:
+        linha["lote"] = pedido["lote"]
+    if pedido.get("numeros_serie") is not None:
+        linha["serialnumbers"] = pedido["numeros_serie"]
+    elif series_do_original:
+        series = _series_da_linha(linhas_originais, pedido["linha_original"])
+        if series:
+            if _numero(linha["quantity"]) != _numero(linha_original.get("quantity")):
+                raise ValueError(
+                    f"A linha_original {pedido['linha_original']!r} tem números de série "
+                    f"({', '.join(series)}): indica em \"numeros_serie\" os da quantidade "
+                    "a creditar."
+                )
+            linha["serialnumbers"] = series
     return linha
 
 
@@ -585,33 +741,33 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         confirm: bool = False,
     ) -> dict[str, Any]:
         """Emite um documento de venda final — fatura, orçamento,
-        encomenda, guia, etc. (`POST /sales/documents/{tipo}`). Para
-        creditar um documento existente, usa `criar_nota_credito`; para
-        reemitir/copiar um existente, `clonar_documento_venda`; para
-        gravar sem emitir, `criar_rascunho_venda`.
+        encomenda, guia, etc. (`POST /sales/documents/{tipo}`). Para creditar,
+        usa `criar_nota_credito`; para copiar um existente,
+        `clonar_documento_venda`; para gravar sem emitir, `criar_rascunho_venda`.
 
-        Por omissão (`confirm=False`) só simula: devolve o payload e um
-        total estimado sem IVA, sem criar nada. Com `confirm=True` emite
-        um documento fiscal real.
+        Por omissão (`confirm=False`) só simula (payload e total estimado sem
+        IVA); `confirm=True` emite um documento fiscal real.
 
-        Linhas repetidas mantêm-se: a repetição segue com desconto 0
-        explícito, para a API não a descartar. Ao
-        replicar linhas já faturadas, envia os descontos — sem eles a
-        linha sai ao preço de tabela. Preços negativos são recusados:
-        para creditar, usa `criar_nota_credito`.
+        Linhas repetidas mantêm-se (seguem com desconto 0). Ao replicar linhas
+        já faturadas, envia os descontos (sem eles sai ao preço de tabela).
+        Preços negativos são recusados.
+
+        Nos documentos que movimentam stock (ex. FT, FR, GR), artigos com
+        números de série ou lotes (ver `obter_artigo`) levam "serialnumbers",
+        um por unidade, e/ou "lote"; IVA a 0% sem motivo na ficha do artigo
+        exige "re" (o "id" de `listar_tabela_apoio("razoes_isencao_iva")`).
 
         Args:
             tipo: código do tipo (ex. "FT", "ORC"; ver
                 `listar_tipos_documento`).
             id_cliente: ID interno do cliente (ver `procurar_clientes`).
-            linhas: lista de dicts com "idarticle" (código do artigo) e
-                "quantity" (número positivo); opcionais "sellingprice" (preço
-                unitário SEM IVA — se omitido, usa o preço deste cliente e os
-                seus descontos) e "discount" a "discount5" (%). Ex.
-                [{"idarticle": "REF-001", "quantity": 2}]. Aceita também
-                "article_id" e "selling_price". Em "NC", também
-                "number_ori" (número interno do original), "type_ori"
-                (ex. "FT") e "line_ori" ("linenumber" da linha original).
+            linhas: lista de dicts com "idarticle" e "quantity" (> 0);
+                opcionais "sellingprice" (preço SEM IVA; omitido = preço e
+                descontos do cliente), "discount" a "discount5" (%), "vatid",
+                "re", "serialnumbers" e "lote". Ex. [{"idarticle": "REF-001",
+                "quantity": 2}]. Aceita "article_id" e "selling_price". Em
+                "NC", também "number_ori", "type_ori" e "line_ori"
+                ("linenumber" da linha original).
             enviar_por_email: `True` pede ao Officegest que envie o
                 documento por email logo após a criação — envio real e
                 irreversível. Confirma "emailsent" (0/1) em "documento"
@@ -626,22 +782,20 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Returns:
             Simulação: "simulacao", "aviso", "payload_que_seria_enviado",
-            "total_estimado_sem_iva" (aproximado; `None` se uma linha só
-            tiver preço com IVA), "nota_estimativa" e
-            "precos_preenchidos" (preços vindos do cliente). Com
+            "total_estimado_sem_iva" (aproximado), "nota_estimativa",
+            "precos_preenchidos". Com
             `confirm=True`: "numero_documento" (o `numero` interno),
-            "documento" (totais, "emailsent") e "linhas" (numa NC, com
-            linhas informativas "Com origem em: ..."). Nos dois,
-            "linhas_repetidas" se houve linhas repetidas; com
-            `confirm=True`, "aviso_linhas" se a API criou menos linhas.
+            "documento" (totais, "emailsent") e "linhas". Nos dois,
+            "linhas_repetidas"; com `confirm=True`, "aviso_linhas" se faltarem
+            linhas.
 
         Erros:
-            422 se faltar um campo nas linhas ou o email for inválido;
-            403 se o tipo for inválido ou não autorizado; `ValueError`
-            se uma "quantity" ou um preço for negativo ou não houver
-            preço para um artigo.
+            422 se faltar um campo nas linhas (no 422 genérico, a tool indica
+            os artigos sem séries ou lote) ou o email for inválido; 403 se o tipo não for autorizado; `ValueError` se
+            uma quantidade ou preço for negativo, sem preço, ou as séries não
+            baterem com a quantidade.
         """
-        linhas = _linhas_nomes_internos(linhas)
+        linhas = _preparar_series_isencao(_linhas_nomes_internos(linhas))
         _validar_linhas_venda(linhas)
         linhas, precos_preenchidos = await _preencher_precos(id_cliente, linhas)
         linhas, juntas = distinguir_linhas_repetidas(linhas)
@@ -664,7 +818,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 **juntas,
             )
 
-        response = await client.post(f"/sales/documents/{tipo}", json=_corpo_documento_venda(dados))
+        try:
+            response = await client.post(f"/sales/documents/{tipo}", json=_corpo_documento_venda(dados))
+        except OfficegestAPIError as exc:
+            diagnostico = await _diagnosticar_erro_linhas(client, dados["lines"], exc)
+            if diagnostico is exc:
+                raise
+            raise diagnostico from exc
         data = response.get("data", {})
         resultado = {
             "numero_documento": data.get("document_number"),
@@ -985,13 +1145,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "FT").
             numero_original: número do documento: o interno (campo "number", ex. 100003) ou o legível
                 tal como aparece na aplicação (ex. "FT 1/3"), convertido automaticamente.
-            linhas: opcional, para creditar só parte. Lista de dicts com
-                "linha_original" (obrigatório: "linenumber" da linha em
-                `obter_documento_venda`; a primeira é 1; cada linha uma
-                só vez), "quantidade" (opcional, positiva e não acima da
-                original, ex. devolução parcial) e "preco_unitario"
-                (opcional, sem IVA, não acima do original). Omite para
-                creditar tudo; `[]` é recusado.
+            linhas: opcional, para creditar só parte: dicts com
+                "linha_original" ("linenumber" de `obter_documento_venda`,
+                uma vez cada) e, opcionais, "quantidade" (positiva, não acima
+                da original) e "preco_unitario" (sem IVA, não acima do
+                original); nos artigos com séries ou lotes, "numeros_serie"
+                (os da quantidade creditada; numa linha inteira vêm do
+                original) e "lote". IVA e isenção seguem o original. Omite
+                para creditar tudo; `[]` é recusado.
             id_cliente: ID interno do cliente da NC; por omissão o do
                 documento original. Só muda em casos invulgares.
             tipo_nota_credito: código do tipo a emitir; omissão "NC". Só
@@ -1038,6 +1199,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         pedidos = _pedidos_de_linhas(linhas, linhas_originais, "creditar")
         _recusar_linhas_repetidas(pedidos)
+        mapa_iva = await _mapa_taxas_iva(client, linhas_originais)
 
         linhas_nc: list[dict[str, Any]] = []
         for pedido in pedidos:
@@ -1056,10 +1218,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 quantidade=pedido.get("quantidade"),
                 preco_unitario=pedido.get("preco_unitario"),
             )
+            _completar_linha_copiada(
+                linha_nc, pedido, linha_original, linhas_originais, mapa_iva,
+                series_do_original=True,
+            )
             linha_nc["number_ori"] = numero_original
             linha_nc["type_ori"] = tipo_original
             linha_nc["line_ori"] = numero_linha
             linhas_nc.append(linha_nc)
+        linhas_nc = normalizar_series_lote(linhas_nc, "serialnumbers", "lote")
 
         dados: dict[str, Any] = {
             "idcustomer": id_cliente
@@ -1090,7 +1257,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 **avisos_original,
             )
 
-        response = await client.post(f"/sales/documents/{tipo_nota_credito}", json=_corpo_documento_venda(dados))
+        try:
+            response = await client.post(f"/sales/documents/{tipo_nota_credito}", json=_corpo_documento_venda(dados))
+        except OfficegestAPIError as exc:
+            diagnostico = await _diagnosticar_erro_linhas(client, dados["lines"], exc)
+            if diagnostico is exc:
+                raise
+            raise diagnostico from exc
         data = response.get("data", {})
         resultado = {
             "numero_documento": data.get("document_number"),
@@ -1150,8 +1323,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 omissão o do original.
             linhas: opcional, mesmo formato de `criar_nota_credito`:
                 dicts com "linha_original" (obrigatório, "linenumber" de
-                `obter_documento_venda`), "quantidade" e
-                "preco_unitario" (opcionais, não negativos). Omite para
+                `obter_documento_venda`), "quantidade" e "preco_unitario"
+                (opcionais, não negativos) e, nos artigos com séries ou
+                lotes, "numeros_serie" e "lote" (as séries não se copiam do
+                original). IVA e isenção seguem o original. Omite para
                 copiar todas; `[]` é recusado.
             manter_referencia_origem: `True` preserva
                 `number_ori`/`type_ori`/`line_ori` das linhas do original
@@ -1195,6 +1370,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         }
 
         pedidos = _pedidos_de_linhas(linhas, linhas_originais, "copiar")
+        mapa_iva = await _mapa_taxas_iva(client, linhas_originais)
 
         linhas_clone: list[dict[str, Any]] = []
         for pedido in pedidos:
@@ -1208,11 +1384,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 )
 
             linhas_clone.append(
-                _copiar_linha(
-                    linha_original,
-                    quantidade=pedido.get("quantidade"),
-                    preco_unitario=pedido.get("preco_unitario"),
-                    incluir_referencia_origem=manter_referencia_origem,
+                _completar_linha_copiada(
+                    _copiar_linha(
+                        linha_original,
+                        quantidade=pedido.get("quantidade"),
+                        preco_unitario=pedido.get("preco_unitario"),
+                        incluir_referencia_origem=manter_referencia_origem,
+                    ),
+                    pedido, linha_original, linhas_originais, mapa_iva,
+                    series_do_original=False,
                 )
             )
 
@@ -1222,6 +1402,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             else documento_original.get("customer_id"),
             "lines": linhas_clone,
         }
+        linhas_clone = normalizar_series_lote(linhas_clone, "serialnumbers", "lote")
         dados["lines"], repetidas = distinguir_linhas_repetidas(linhas_clone)
         if serie_destino is not None:
             dados["serie"] = serie_destino
@@ -1237,7 +1418,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 **repetidas,
             )
 
-        response = await client.post(f"/sales/documents/{tipo_final}", json=_corpo_documento_venda(dados))
+        try:
+            response = await client.post(f"/sales/documents/{tipo_final}", json=_corpo_documento_venda(dados))
+        except OfficegestAPIError as exc:
+            diagnostico = await _diagnosticar_erro_linhas(client, dados["lines"], exc)
+            if diagnostico is exc:
+                raise
+            raise diagnostico from exc
         data = response.get("data", {})
         resultado = {
             "numero_documento": data.get("document_number"),
@@ -1296,7 +1483,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         depois de mostrar a simulação ao utilizador.
 
         As linhas seguem tal como vêm, mesmo as repetidas (nos rascunhos de
-        venda a API mantém-nas). Preços negativos são recusados.
+        venda a API mantém-nas). Preços negativos são recusados. Os rascunhos
+        não guardam números de série: indica-os ao emitir o documento.
+
+        Numa série manual ou duplicada, `extra` leva "serie_ext" e
+        "num_serie_ext" (série e número do documento externo; na duplicada
+        também "type_serie_ext"); numa de importação, também
+        "document_number", "systemdate", "hash" e "hash_control".
 
         Args:
             tipo: código do tipo de rascunho (ver
@@ -1304,7 +1497,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_cliente: ID interno do cliente (ver `procurar_clientes`).
             linhas: mesmo formato de `criar_documento_venda`, ex.
                 [{"idarticle": "REF-001", "quantity": 2}]; sem
-                "sellingprice", usa o preço deste cliente (sem IVA).
+                "sellingprice", usa o preço deste cliente (sem IVA). Por
+                linha aceita também "store" (armazém), "lote", "plate"
+                (matrícula) e "cod_centrocusto" (centro de custo).
             enviar_por_email: `True` pede ao Officegest que envie o
                 rascunho por email logo após a criação — envio real e
                 irreversível; exige `confirm=True`.
@@ -1327,7 +1522,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             inválido; `ValueError` se uma "quantity" ou um preço for
             negativo ou não numérico.
         """
-        linhas = _linhas_nomes_internos(linhas)
+        linhas = _preparar_series_isencao(_linhas_nomes_internos(linhas), "vat_exemption_code")
         _validar_linhas_venda(linhas)
         linhas, precos_preenchidos = await _preencher_precos(id_cliente, linhas)
         dados: dict[str, Any] = {

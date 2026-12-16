@@ -313,6 +313,71 @@ def ordenacao_por_vencimento(
     return ordenar_por, None if sentido is None else sentido.upper()
 
 
+# Nomes que um agente usa para os números de série e o lote de uma linha.
+# Cada rota da API aceita só um deles (compras e vendas: "serialnumbers" e
+# "lote"; movimentos de stock: "serial" e "lot") e ignora os outros sem
+# erro, por isso as tools convertem para o nome da rota.
+NOMES_SERIES_LINHA = ("serialnumbers", "serial_numbers", "serial", "numeros_serie")
+NOMES_LOTE_LINHA = ("lote", "lot", "lot_id")
+
+
+def _quantidade_inteira(valor: Any) -> int | None:
+    try:
+        numero = Decimal(str(valor).strip().replace(",", "."))
+    except (InvalidOperation, ValueError):
+        return None
+    return int(numero) if numero == numero.to_integral_value() else None
+
+
+def normalizar_series_lote(
+    linhas: list[Any], chave_series: str, chave_lote: str
+) -> list[Any]:
+    """Devolve as linhas com os números de série em `chave_series` (lista,
+    um por unidade da quantidade) e o lote em `chave_lote` (texto),
+    aceitando qualquer dos nomes de `NOMES_SERIES_LINHA`/`NOMES_LOTE_LINHA`.
+    Texto "SN1;SN2" passa a lista. Recusa nomes em conflito e uma contagem
+    de séries diferente da quantidade (a API recusa-a ou, com outro nome,
+    ignora as séries)."""
+    resultado: list[Any] = []
+    for indice, original in enumerate(linhas):
+        if not isinstance(original, dict):
+            resultado.append(original)
+            continue
+        linha = dict(original)
+        for nomes, alvo in ((NOMES_SERIES_LINHA, chave_series), (NOMES_LOTE_LINHA, chave_lote)):
+            presentes = [n for n in nomes if n in linha]
+            if not presentes:
+                continue
+            valores = [linha.pop(n) for n in presentes]
+            if any(v != valores[0] for v in valores[1:]):
+                raise ValueError(
+                    f"linhas[{indice}] tem {' e '.join(presentes)} com valores "
+                    f"diferentes; indica só \"{alvo}\"."
+                )
+            linha[alvo] = valores[0]
+        if chave_series in linha:
+            series = linha[chave_series]
+            if isinstance(series, str):
+                series = [s.strip() for s in series.split(";") if s.strip()]
+            if not isinstance(series, list) or not series:
+                raise ValueError(
+                    f"linhas[{indice}].{chave_series} tem de ser uma lista com um "
+                    'número de série por unidade, ex. ["SN1", "SN2"] para quantidade 2.'
+                )
+            series = [str(s).strip() for s in series]
+            quantidade = _quantidade_inteira(linha.get("quantity"))
+            if quantidade is not None and len(series) != quantidade:
+                raise ValueError(
+                    f"linhas[{indice}] tem {len(series)} número(s) de série para a "
+                    f"quantidade {linha.get('quantity')}; é preciso um por unidade."
+                )
+            linha[chave_series] = series
+        if chave_lote in linha and linha[chave_lote] is not None:
+            linha[chave_lote] = str(linha[chave_lote]).strip()
+        resultado.append(linha)
+    return resultado
+
+
 # Campos de linha que, com valor 0, não mudam o documento: servem para
 # distinguir linhas repetidas (ver `distinguir_linhas_repetidas`).
 CHAVES_NEUTRAS_LINHA = ("discount", "discount2")

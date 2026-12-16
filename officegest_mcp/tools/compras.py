@@ -20,6 +20,7 @@ from ._shared import (
     acrescentar_dias_atraso,
     mesclar_extra,
     nao_encontrado,
+    normalizar_series_lote,
     obter_rota_recente,
     obter_rota_recente_completa,
     ordenacao_por_vencimento,
@@ -56,6 +57,16 @@ def _numero_linha(valor: Any, campo: str, indice: int) -> Decimal:
     return numero
 
 
+# Nomes de campo de linha do manual atual que `POST /purchases/documents` ainda
+# não conhece (ignora-os sem erro): a tool converte-os nos que a API usa.
+_NOMES_LINHA_COMPRA = {
+    "article_id": "idarticle",
+    "selling_price": "sellingprice",
+    "vat_id": "vatid",
+    "vat_exemption_code": "re",
+}
+
+
 def _como_numero(valor: Decimal) -> int | float:
     return int(valor) if valor == valor.to_integral_value() else float(valor)
 
@@ -65,8 +76,19 @@ def _preparar_linhas(linhas: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
     repetidas (`distinguir_linhas_repetidas`). Devolve as linhas e o aviso
     para a resposta."""
     convertidas: list[dict[str, Any]] = []
+    linhas = normalizar_series_lote(linhas, "serialnumbers", "lote")
     for indice, original in enumerate(linhas, start=1):
         linha = dict(original)
+        for novo, atual in _NOMES_LINHA_COMPRA.items():
+            if novo in linha:
+                valor = linha.pop(novo)
+                if atual in linha and linha[atual] != valor:
+                    raise ValueError(
+                        f"Linha {indice}: '{novo}' e '{atual}' têm valores diferentes; indica só '{atual}'."
+                    )
+                linha[atual] = valor
+        if linha.get("re") is not None:
+            linha["re"] = str(linha["re"]).strip()
         for campo in ("quantity", "sellingprice"):
             if linha.get(campo) is not None:
                 linha[campo] = _como_numero(_numero_linha(linha[campo], campo, indice))
@@ -112,24 +134,24 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         confirm: bool = False,
     ) -> dict[str, Any]:
         """Cria um documento de compra definitivo — fatura de fornecedor,
-        nota de crédito, etc. (`POST /purchases/documents/{tipo}`). Para
-        um documento não definitivo, usa `criar_rascunho_compra`.
+        nota de crédito, etc. (`POST /purchases/documents/{tipo}`). Para um
+        não definitivo, usa `criar_rascunho_compra`.
 
-        A API não permite anular nem apagar documentos de compra, por isso por
-        omissão (`confirm=False`) só simula: mostra o pedido e o total
-        estimado sem IVA; mostra-o ao utilizador e só depois repete com
-        `confirm=True`.
+        Não se anula nem apaga: por omissão (`confirm=False`) só simula;
+        mostra a simulação ao utilizador e repete com `confirm=True`. Um
+        `numero_documento_fornecedor` já usado para o fornecedor dá `409`.
+        Confirma o criado com `relatorio_documentos_compra`.
 
-        Para confirmar o documento criado, usa `relatorio_documentos_compra`
-        (o `numero_documento_fornecedor` vem em "supplier_reference"); um
-        número já usado para o mesmo fornecedor dá `409`.
+        Artigos com números de série ou lotes (`use_serial_numbers`/`use_lots`
+        em `obter_artigo`): cada linha leva `serialnumbers`, um por unidade
+        (quantidade 2 → ["SN1", "SN2"]), e/ou `lote`, já existente
+        (`listar_lotes_artigo`/`criar_lote_artigo`); sem eles a API recusa o
+        documento.
 
-        Linhas repetidas mantêm-se: a repetição segue com desconto 0
-        explícito, para a API não a descartar.
-
-        Num documento que segue outro (ex. "FAF" de uma "GRF"), cada linha leva
-        `number_ori`, `type_ori` e `line_ori` ("number", "type" e "line" de
-        `listar_linhas_pendentes_compra`); sem eles, o stock entra duas vezes.
+        Linhas repetidas mantêm-se (seguem com desconto 0). Num documento que
+        segue outro (ex. "FAF" de uma "GRF"), cada linha leva `number_ori`,
+        `type_ori` e `line_ori` (de `listar_linhas_pendentes_compra`); sem
+        eles, o stock entra duas vezes.
 
         Args:
             id_fornecedor: ID interno do fornecedor (ver
@@ -139,13 +161,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 fornecedor, "CD" fatura/recibo, "NCF" nota de crédito.
             numero_documento_fornecedor: número do documento tal como
                 emitido pelo fornecedor. Obrigatório.
-            linhas: lista de linhas, cada uma com `idarticle` (referência
-                do artigo), `quantity` e `sellingprice` (preço unitário
-                SEM IVA), ex. `[{"idarticle": "REF-001", "quantity": 2,
-                "sellingprice": 10.5}]`. Quantidade e preço como números
-                (aceita também texto com vírgula decimal, ex. "2,5"). Num
-                documento que segue outro, cada linha leva também
-                `number_ori`, `type_ori` e `line_ori` (ver acima).
+            linhas: lista de linhas com `idarticle` (referência), `quantity`
+                e `sellingprice` (preço unitário SEM IVA), ex.
+                `[{"idarticle": "REF-001", "quantity": 2, "sellingprice": 10.5}]`;
+                números ou texto com vírgula ("2,5"). Opcionais: `discount` e
+                `discount2` (%), `vatid` (taxa de IVA; omitida = a do artigo),
+                `re` (motivo de isenção, de `listar_tabela_apoio`),
+                `serialnumbers`, `lote`, `number_ori`/`type_ori`/`line_ori`
+                (ver acima).
             extra: campos opcionais adicionais do cabeçalho do documento,
                 com os nomes da API. Para a data do documento (a do
                 fornecedor), `{"date": "AAAA-MM-DD"}`: sem ela, o documento
@@ -155,15 +178,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Returns:
             Simulação: "simulacao", "aviso", "pedido",
-            "total_estimado_sem_iva". Com `confirm=True`:
-            "numero_documento", "documento" (totais com e sem IVA), "linhas"
-            ("linenumber" identifica cada uma) e "aviso_linhas" se a API
-            criou menos linhas. Nos dois, "linhas_repetidas" se houve.
+            "total_estimado_sem_iva". Com `confirm=True`: "numero_documento",
+            "documento" (totais), "linhas" ("linenumber" de cada uma) e
+            "aviso_linhas" se faltarem linhas. Nos dois, "linhas_repetidas".
 
         Erros:
-            422 se faltar um campo obrigatório em `linhas`, ou se `tipo`
-            não for um código de documento de compra válido/criável.
-            ValueError se uma quantidade ou um preço não for um número.
+            422 se faltar um campo em `linhas` (ERROR_SERIALNUMBER/ERROR_LOTE:
+            séries ou lote) ou o `tipo` não for criável. ValueError se uma
+            quantidade ou preço não for número ou as séries não baterem com a
+            quantidade.
         """
         linhas_envio, repetidas = _preparar_linhas(linhas)
         dados: dict[str, Any] = {
@@ -221,8 +244,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             numero_documento_fornecedor: número do documento tal como
                 emitido pelo fornecedor. Obrigatório.
             linhas: lista de linhas, cada uma com `idarticle`, `quantity`
-                e `sellingprice` (preço unitário sem IVA), como em
-                `criar_documento_compra`.
+                e `sellingprice` (preço unitário sem IVA), e os mesmos
+                campos opcionais de `criar_documento_compra` (descontos,
+                `vatid`, `re`, `serialnumbers`, `lote`).
             extra: campos opcionais adicionais, com os nomes da API.
             confirm: `False` (omissão) só simula; `True` cria o rascunho.
 

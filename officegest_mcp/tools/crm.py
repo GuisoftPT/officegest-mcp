@@ -150,6 +150,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             hora_fim: hora de fim, "HH:MM".
             extra: campos opcionais com nomes da API, ex. "employee_id"
                 (ID de `procurar_colaboradores`), "location", "priority".
+                "date_reception"/"date_expected_delivery" ("AAAA-MM-DD")
+                exigem "hour_reception"/"hour_expected_delivery" (só a hora,
+                ex. "09").
 
         Returns:
             A marcação criada, com "id" e os campos de `obter_marcacao`.
@@ -193,7 +196,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 `listar_proximas_marcacoes`).
             extra: campos a alterar, com os nomes de escrita da API:
                 "subject", "start_date", "start_time", "end_date",
-                "end_time", "location", ...
+                "end_time", "location", ...; "date_reception" exige
+                "hour_reception" (só a hora, ex. "09").
 
         Returns:
             A marcação com o estado atualizado.

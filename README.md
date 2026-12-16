@@ -106,7 +106,7 @@ dentro de `mcpServers` (exemplo completo em
 ```json
 "officegest": {
   "command": "uvx",
-  "args": ["--from", "git+https://github.com/GuisoftPT/officegest-mcp@v1.2.8", "officegest-mcp"],
+  "args": ["--from", "git+https://github.com/GuisoftPT/officegest-mcp@v1.2.9", "officegest-mcp"],
   "env": {
     "OFFICEGEST_BASE_URL": "https://a-sua-empresa.officegest.com/api/v2",
     "OFFICEGEST_USERNAME": "",
@@ -126,7 +126,7 @@ a abrir o Claude Desktop.
 claude mcp add officegest \
   -e OFFICEGEST_BASE_URL=https://a-sua-empresa.officegest.com/api/v2 \
   -e OFFICEGEST_USERNAME=... -e OFFICEGEST_PASSWORD=... \
-  -- uvx --from git+https://github.com/GuisoftPT/officegest-mcp@v1.2.8 officegest-mcp
+  -- uvx --from git+https://github.com/GuisoftPT/officegest-mcp@v1.2.9 officegest-mcp
 ```
 
 ### Verificar

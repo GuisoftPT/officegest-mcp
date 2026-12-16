@@ -1078,8 +1078,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 (campo "reception_date"); diferente de `inicio`.
             data_entrega_prevista: data/hora prevista de entrega ao cliente
                 (campo "delivery_date"); diferente de `fim`.
-            extra: outros campos da marcação com os nomes da API. Não uses
-                "plate" (é ignorado): a viatura associa-se só por `matricula`.
+            extra: outros campos da marcação com os nomes da API, ex.
+                "interventions": lista de {"id" de `listar_intervencoes`, e
+                opcionais "time" (minutos), "sequence", "extra_description"}.
+                Não uses "plate" (é ignorado): a viatura associa-se só por
+                `matricula`.
                 Com "notify_send_email"/"notify_send_sms" o cliente recebe um
                 email/SMS: aí a tool só simula sem `confirm=True`.
             confirm: só conta quando a marcação notifica o cliente; `False`
@@ -1202,7 +1205,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 ("AAAA-MM-DD HH:MM"), "employee_id" (opcional, "id" de
                 `listar_mecanicos`), "department_id" (opcional),
                 "interventions" (obrigatório: lista de {"id" de
-                `listar_intervencoes`, "time" em minutos})}.
+                `listar_intervencoes`, "time" em minutos}), "allow_split"
+                (opcional, como `dividir` em `obter_plano_marcacao_oficina`)}.
             id_cliente: ID interno do cliente ("id" de `procurar_clientes`).
             matricula: matrícula de uma viatura registada; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente).
             numero_os: OS existente a que ligar as marcações: o número interno (ex.
@@ -1413,7 +1417,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "billing_customer_id". Só tem efeito se a viatura for criada
                 nesta chamada.
             extra_viatura: campos adicionais para o registo da viatura (nomes da
-                API, ex. "brand_id"); só usado se a viatura for criada.
+                API, ex. "brand_id", "model_id"); só usado se a viatura for
+                criada. Inclui os campos que a oficina define como
+                obrigatórios para viaturas novas (ver `criar_viatura`).
             extra_marcacao: campos adicionais para a marcação (como o `extra` de
                 `criar_marcacao_oficina`).
             confirm: `False` (omissão) só simula; `True` regista a viatura (se
@@ -2190,8 +2196,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         extra: dict[str, Any] | None = None,
         confirm: bool = False,
     ) -> dict[str, Any]:
-        """Regista uma viatura nova na oficina (`POST /workshop/vehicles`). Só a
-        matrícula é obrigatória. A API não apaga viaturas (corrige os dados com
+        """Regista uma viatura nova na oficina (`POST /workshop/vehicles`). A API
+        só exige a matrícula, mas se a oficina definiu campos obrigatórios para
+        viaturas novas ("required_fields_on_create" em
+        `obter_parametros(["workshop"])`, ex. marca e modelo), preenche-os em
+        `extra` para a ficha ficar completa. A API não apaga viaturas (corrige os dados com
         `atualizar_viatura`), por isso confirma a matrícula antes. Para saber
         marca e modelo de uma matrícula, usa `identificar_viatura`. Por omissão (`confirm=False`) só simula: mostra os dados e se a
         matrícula já existe; mostra-os ao utilizador e só depois repete com
@@ -2202,8 +2211,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             matricula: matrícula da nova viatura; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente) — é gravada
                 no formato com traços.
             extra: outros campos com os nomes da API (ex. "description",
-                "brand_id", "model_id", "version_id", "fuel_id",
-                "owner_customer_id", "billing_customer_id", "km_counter"). Para
+                "brand_id", "model_id", "version_id", "fuel_id", "vin" (nº de
+                quadro), "owner_customer_id", "billing_customer_id",
+                "km_counter"). Para
                 criar Ordens de Serviço depois, inclui "billing_customer_id" (ID
                 interno do cliente). Verifica o que ficou gravado com
                 `obter_viatura`.
@@ -2480,12 +2490,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             matricula: matrícula de uma viatura registada com
                 "billing_customer_id"; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente).
-            linhas: lista de {"article_id", "quantity", "unit_price"}.
-                "article_id" vem de `procurar_artigos` (pode ser um código de
-                serviço, ex. "-"); o artigo de mão-de-obra do tenant está em
+            linhas: lista de {"article_id", "quantity", "unit_price"} e,
+                opcionais, "discount" (%), "vat_id" e "reason_exemption_vat"
+                (motivo de isenção, de `listar_tabela_apoio`). "article_id" vem
+                de `procurar_artigos` (pode ser um código de serviço, ex. "-");
+                o artigo de mão-de-obra do tenant está em
                 `obter_parametros_oficina`.
             extra: outros campos do cabeçalho com os nomes da API (ex.
-                "mechanic_id", "observations").
+                "mechanic_id", "observations", "interventions": lista de {"id"
+                de `listar_intervencoes`, "estimated_time"}).
             confirm: `False` (omissão) só simula; `True` cria a OS.
 
         Returns:
@@ -2588,6 +2601,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         hora_inicio: str,
         data_fim: str,
         hora_fim: str,
+        id_intervencao: int | None = None,
         extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Regista um tempo (picagem) de um mecânico numa Ordem de Serviço (OS)
@@ -2595,6 +2609,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         campos separados, embora as leituras as devolvam combinadas. A tool
         valida datas e horas antes de enviar (a API devolve 500 a uma hora
         inválida).
+
+        Nas oficinas que gerem os tempos por intervenção ("time_tracking_mode"
+        "intervention" em `obter_parametros(["workshop"])`), uma OS com
+        intervenções exige `id_intervencao`.
 
         Args:
             numero: número da Ordem de Serviço: o interno (ex. 100007) ou o legível tal como
@@ -2605,6 +2623,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             hora_inicio: hora de início, "HH:MM".
             data_fim: data de fim, "AAAA-MM-DD".
             hora_fim: hora de fim, "HH:MM".
+            id_intervencao: intervenção da OS a que o tempo se refere ("id" de
+                `listar_intervencoes(numero_os=...)`).
             extra: outros campos com os nomes da API.
 
         Returns:
@@ -2613,7 +2633,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Erros:
             `ValueError` se alguma data/hora for inválida. 404 se a OS não
-            existir. 422 se faltarem campos.
+            existir. 422 se faltarem campos ("Intervention is required when
+            service order has interventions": falta `id_intervencao`).
         """
         numero = await resolver_numero_os(client, numero)
         validar_data_iso(data_inicio, "data_inicio")
@@ -2628,6 +2649,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "end_date": data_fim,
             "end_time": hora_fim,
         }
+        if id_intervencao is not None:
+            dados["intervention_id"] = id_intervencao
         mesclar_extra(dados, extra)
 
         response = await client.post(f"/workshop/service-orders/{numero}/times", json=dados)
@@ -2642,6 +2665,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         hora_inicio: str | None = None,
         data_fim: str | None = None,
         hora_fim: str | None = None,
+        id_intervencao: int | None = None,
         extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Corrige parcialmente um registo de tempo de uma Ordem de Serviço (OS)
@@ -2661,6 +2685,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             hora_inicio: nova hora de início, "HH:MM".
             data_fim: nova data de fim, "AAAA-MM-DD".
             hora_fim: nova hora de fim, "HH:MM".
+            id_intervencao: nova intervenção ("id" de
+                `listar_intervencoes(numero_os=...)`; obrigatória nas OS com
+                intervenções quando a oficina gere os tempos por intervenção).
             extra: outros campos a alterar, com os nomes da API.
 
         Returns:
@@ -2692,6 +2719,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             dados["end_date"] = data_fim
         if hora_fim is not None:
             dados["end_time"] = hora_fim
+        if id_intervencao is not None:
+            dados["intervention_id"] = id_intervencao
         mesclar_extra(dados, extra)
 
         response = await client.patch(
@@ -3444,7 +3473,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             id_processo: ID do processo (campo "id" de `listar_processos`).
-            pecas: lista de {"article_id" (ver `procurar_artigos`), "quantity"}.
+            pecas: lista de {"article_id" (ver `procurar_artigos`), "quantity"}
+                e, opcionais, "selling_price" (preço unitário sem IVA),
+                "designation", "subfamily" e "generic_article_number" (TecDoc).
             confirm: `False` (omissão) só simula; `True` regista o consumo.
 
         Returns:
