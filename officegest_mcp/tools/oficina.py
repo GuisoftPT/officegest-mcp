@@ -47,20 +47,86 @@ def _validar_data_hora_marcacao(valor: str, nome_campo: str) -> None:
 
 
 def _filtros_monitor(
-    numero_os: int | None, data_inicio: str | None, data_fim: str | None
+    numero_os: int | None,
+    data_inicio: str | None,
+    data_fim: str | None,
+    entrega_prevista_inicio: str | None = None,
+    entrega_prevista_fim: str | None = None,
+    nome_cliente: str | None = None,
 ) -> dict[str, Any]:
-    """Filtros comuns aos dois monitores: número interno da OS e intervalo
-    de datas da OS."""
+    """Filtros comuns aos dois monitores: número interno da OS, intervalo
+    de datas da OS, intervalo da data de entrega prevista e parte do nome
+    de faturação."""
     params: dict[str, Any] = {}
     if numero_os is not None:
         params["num"] = numero_os
-    if data_inicio is not None:
-        validar_data_iso(data_inicio, "data_inicio")
-        params["filter[date][gte]"] = data_inicio
-    if data_fim is not None:
-        validar_data_iso(data_fim, "data_fim")
-        params["filter[date][lte]"] = data_fim
+    for valor, nome, chave in (
+        (data_inicio, "data_inicio", "filter[date][gte]"),
+        (data_fim, "data_fim", "filter[date][lte]"),
+        (entrega_prevista_inicio, "entrega_prevista_inicio",
+         "filter[expected_delivery_date][gte]"),
+        (entrega_prevista_fim, "entrega_prevista_fim", "filter[expected_delivery_date][lte]"),
+    ):
+        if valor is not None:
+            validar_data_iso(valor, nome)
+            params[chave] = valor
+    if nome_cliente is not None:
+        params["filter[invoice_name][ct]"] = nome_cliente
     return params
+
+
+def _recusar_campos_ignorados(extra: dict[str, Any] | None, ignorados: dict[str, str]) -> None:
+    """`ValueError` se `extra` trouxer campos que a API descarta em silêncio
+    nesta rota (a resposta seria de sucesso sem o campo gravado)."""
+    if not extra:
+        return
+    mensagens = [mensagem for campo, mensagem in ignorados.items() if campo in extra]
+    if mensagens:
+        raise ValueError(" ".join(mensagens))
+
+
+_IGNORADOS_CRIAR_VIATURA = {
+    "description": (
+        "A API ignora 'description' ao registar uma viatura: a descrição é gerada "
+        "a partir da marca, modelo e versão (indica brand_id, model_id e version_id)."
+    ),
+    "km_counter": (
+        "A API ignora 'km_counter' ao registar uma viatura (fica a 0): os km ficam "
+        "registados ao abrir uma Ordem de Serviço (quilometros em criar_ordem_servico)."
+    ),
+}
+
+# Campos do cabeçalho da OS que só a alteração aceita.
+_IGNORADOS_CRIAR_OS = {
+    campo: (
+        f"A API ignora '{campo}' ao criar a Ordem de Serviço: define-o a seguir com "
+        "atualizar_ordem_servico."
+    )
+    for campo in ("mechanic_id", "seller_id", "employee_id", "mechanic_observations")
+}
+
+_IGNORADOS_INTERVENCAO = {
+    "department_id": (
+        "A API não guarda 'department_id' nas intervenções do catálogo (nem ao "
+        "criar nem ao alterar): o campo seria ignorado."
+    ),
+}
+
+# Campos que `PATCH /workshop/service-orders/{numero}` grava; os outros são
+# descartados sem erro.
+_CAMPOS_ATUALIZAR_OS = frozenset({
+    "department_id", "warehouse_id", "location_id", "classification_id", "mechanic_id",
+    "show_in_mechanic_panel", "seller_id", "employee_id", "expected_delivery_date",
+    "collection_date", "effective_delivery_date", "effective_delivery_km",
+    "vehicle_delivery", "observations", "mechanic_observations",
+    "print_observations_on_invoice", "print_mechanic_observations_on_invoice",
+    "invoice_observations", "mechanic_invoice_observations",
+})
+_ALTERNATIVAS_ATUALIZAR_OS = {
+    "status": "atualizar_estado_ordem_servico",
+    "awaiting_parts": "atualizar_aguarda_pecas_ordem_servico",
+    "awaiting_authorization": "atualizar_aguarda_autorizacao_ordem_servico",
+}
 
 
 def _paginacao(response: Any) -> dict[str, Any]:
@@ -105,6 +171,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         ordenar: str | None = None,
         limit: int | None = None,
         page: int | None = None,
+        entrega_prevista_inicio: str | None = None,
+        entrega_prevista_fim: str | None = None,
+        nome_cliente: str | None = None,
     ) -> dict[str, Any]:
         """Monitor operacional da oficina (para "que viaturas estão na oficina?"
         usa antes `relatorio_viaturas_em_parque`): Ordens de Serviço em curso/recentes,
@@ -138,6 +207,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             limit: máximo de resultados por página (omissão da API: 50; máximo
                 250 — valores maiores são reduzidos a 250, ver "por_pagina").
             page: número da página, a partir de 1.
+            entrega_prevista_inicio: só OS com entrega prevista nesta data ou
+                depois, "AAAA-MM-DD" (com `entrega_prevista_fim` igual: as
+                entregas previstas desse dia).
+            entrega_prevista_fim: só OS com entrega prevista até esta data,
+                "AAAA-MM-DD".
+            nome_cliente: parte do nome de faturação da OS.
 
         Returns:
             "viaturas": lista com "number" (número interno da OS), "status",
@@ -159,7 +234,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["department"] = id_departamento
         if prioridade is not None:
             params["priority"] = prioridade
-        params.update(_filtros_monitor(numero_os, data_inicio, data_fim))
+        params.update(_filtros_monitor(
+            numero_os, data_inicio, data_fim,
+            entrega_prevista_inicio, entrega_prevista_fim, nome_cliente,
+        ))
         if ordenar is not None:
             params["sort"] = ordenar
         if limit is not None:
@@ -355,13 +433,22 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         extra: dict[str, Any],
     ) -> dict[str, Any]:
         """Altera campos do cabeçalho de uma Ordem de Serviço (OS)
-        (`PATCH /workshop/service-orders/{numero}`). Campos com efeito:
-        "observations", "mechanic_id", "expected_delivery_date",
-        "department_id" (ver `listar_tabela_apoio(tabela="departamentos")`). A API aceita mas IGNORA
-        "priority", "status" e "awaiting_parts": para o estado usa
-        `atualizar_estado_ordem_servico`; para as flags,
+        (`PATCH /workshop/service-orders/{numero}`). Campos aceites:
+        "observations", "mechanic_observations" (observações técnicas),
+        "mechanic_id" (`listar_mecanicos`), "seller_id" (vendedor),
+        "employee_id" (colaborador), "department_id"
+        (`listar_tabela_apoio(tabela="departamentos")`), "warehouse_id",
+        "location_id" (do mesmo armazém), "classification_id",
+        "expected_delivery_date" ("AAAA-MM-DD"), "collection_date" e
+        "effective_delivery_date" ("AAAA-MM-DD HH:MM:SS"),
+        "effective_delivery_km", "vehicle_delivery" (0, 1 ou 2),
+        "show_in_mechanic_panel" (0/1), "print_observations_on_invoice" e
+        "print_mechanic_observations_on_invoice" (true/false). A API
+        descarta os outros sem erro, por isso a tool recusa-os: para o
+        estado usa `atualizar_estado_ordem_servico`; para as flags,
         `atualizar_aguarda_pecas_ordem_servico` /
-        `atualizar_aguarda_autorizacao_ordem_servico`.
+        `atualizar_aguarda_autorizacao_ordem_servico`. A prioridade não se
+        altera pela API.
 
         Args:
             numero: número da Ordem de Serviço: o interno (ex. 100007) ou o legível tal como
@@ -373,8 +460,22 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             A OS completa já atualizada (mesmo formato de `obter_ordem_servico`).
 
         Erros:
-            404 se não existir OS com esse número.
+            404 se não existir OS com esse número. 422 se um mecânico,
+            vendedor ou colaborador não estiver ativo, ou se a localização
+            não for do armazém. `ValueError` se `extra` trouxer campos que a
+            API não grava.
         """
+        ignorados = sorted(set(extra) - _CAMPOS_ATUALIZAR_OS)
+        if ignorados:
+            dicas = [
+                f"para '{c}' usa {_ALTERNATIVAS_ATUALIZAR_OS[c]}"
+                for c in ignorados if c in _ALTERNATIVAS_ATUALIZAR_OS
+            ]
+            raise ValueError(
+                f"A API ignora {ignorados} nesta rota (o pedido teria sucesso sem os "
+                "gravar). Campos aceites: " + ", ".join(sorted(_CAMPOS_ATUALIZAR_OS)) + "."
+                + (" " + "; ".join(dicas).capitalize() + "." if dicas else "")
+            )
         numero = await resolver_numero_os(client, numero)
         try:
             response = await client.patch(f"/workshop/service-orders/{numero}", json=extra)
@@ -709,6 +810,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def concluir_intervencao_ordem_servico(
         numero: int | str,
         sequencia: int,
+        id_mecanico: int | None = None,
     ) -> dict[str, Any]:
         """Marca uma intervenção de uma Ordem de Serviço (OS) como concluída
         (`PATCH /workshop/service-orders/{numero}/interventions/{sequencia}/complete`).
@@ -716,25 +818,34 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         efeito em `relatorio_estados_ordens_servico` (campo "is_executed" da
         intervenção); a resposta desta tool não o mostra.
 
+        Indica `id_mecanico` sempre que souberes quem fez o trabalho: sem ele,
+        a intervenção fica atribuída ao utilizador da API, o que distorce os
+        relatórios por mecânico.
+
         Args:
             numero: número da Ordem de Serviço: o interno (ex. 100007) ou o legível tal como
                 aparece na aplicação (ex. "OSV 1/7"), convertido automaticamente.
             sequencia: posição da intervenção na OS ("line_number" de
                 `listar_intervencoes_ordem_servico` ou "sequence_number" de
                 `relatorio_estados_ordens_servico`).
+            id_mecanico: mecânico que executou a intervenção ("id" de
+                `listar_mecanicos`; tem de estar ativo).
 
         Returns:
             "intervencoes": a lista de intervenções da OS ({"line_number", "id",
             "estimated_time"}).
 
         Erros:
-            404 se não existir a OS ou a intervenção com essa sequência.
+            404 se não existir a OS ou a intervenção com essa sequência. 422
+            se o mecânico não estiver ativo. 403 "Intervention is owned by
+            another mechanic" se a intervenção já estiver atribuída a outro
+            mecânico que não o utilizador da API.
         """
         numero = await resolver_numero_os(client, numero)
         try:
             response = await client.patch(
                 f"/workshop/service-orders/{numero}/interventions/{sequencia}/complete",
-                json={},
+                json={} if id_mecanico is None else {"mechanic_id": id_mecanico},
             )
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
@@ -982,41 +1093,76 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         inicio: str | None = None,
         fim: str | None = None,
         pesquisa: str | None = None,
+        id_mecanico: int | None = None,
+        numero_os: int | str | None = None,
+        matricula: str | None = None,
+        id_departamento: int | None = None,
+        id_armazem: int | None = None,
     ) -> dict[str, Any]:
         """Recomendada para "que marcações de oficina temos entre estas datas?":
         todas as marcações da agenda da oficina (de todos os colaboradores) num
-        intervalo de datas ou por pesquisa, ex. matrícula
-        (`GET /workshop/appointments`). Para só as do utilizador autenticado
+        intervalo de datas, por pesquisa, por Ordem de Serviço ou por viatura
+        (`GET /workshop/appointments`); filtra também por mecânico,
+        departamento e armazém. Para só as do utilizador autenticado
         a partir de hoje, `listar_proximas_marcacoes_oficina`. Outras vistas:
         `listar_rececoes_entregas_oficina` (entradas/saídas de viaturas ligadas
         a OS), `listar_agenda_oficina` (`/workshop/schedules`) e
-        `listar_marcacoes` (agenda CRM). Exige `inicio`+`fim` ou `pesquisa`.
-        Sem paginação: usa intervalos curtos.
+        `listar_marcacoes` (agenda CRM). Exige `inicio`+`fim`, `pesquisa` ou
+        `matricula` (os outros filtros juntam-se a estes). Sem paginação: usa
+        intervalos curtos.
 
         Args:
-            inicio: data inicial, "AAAA-MM-DD"; obrigatória com `fim` se não
-                usares `pesquisa`.
+            inicio: data inicial, "AAAA-MM-DD"; sempre com `fim`. Conta as
+                marcações que se sobrepõem ao intervalo.
             fim: data final, "AAAA-MM-DD".
-            pesquisa: termo livre (ex. matrícula), alternativa a `inicio`/`fim`.
+            pesquisa: termo livre (ex. nome do cliente); devolve no máximo as
+                50 mais relevantes ("tem_mais" indica que há mais).
+            id_mecanico: só as marcações deste mecânico ("id" de
+                `listar_mecanicos`).
+            numero_os: só as marcações ligadas a esta Ordem de Serviço:
+                número interno (ex. 100007) ou legível (ex. "OSV 1/7").
+            matricula: só as marcações desta viatura; aceita "34-FR-71",
+                "34FR71" ou "34 fr 71" (convertido automaticamente).
+            id_departamento: só as marcações deste departamento (ver
+                `listar_tabela_apoio(tabela="departamentos")`).
+            id_armazem: só as marcações deste armazém/oficina (ver
+                `listar_armazens`).
 
         Returns:
             "marcacoes": lista de {"id" (usa em `obter_marcacao_oficina`),
             "title", "start", "end", "confirmed", "completed", "employee_id",
-            "customer_id", "service_order_id", "vehicle"}.
+            "customer_id", "service_order_id", "vehicle"}. "tem_mais": `True`
+            quando a pesquisa foi cortada aos 50 resultados.
 
         Erros:
-            422 sem `inicio`+`fim` nem `pesquisa`.
+            `ValueError` sem `inicio`+`fim`, `pesquisa` nem `matricula`, ou
+            com só uma das datas.
         """
-        params: dict[str, Any] = {}
-        if inicio is not None:
-            params["start"] = inicio
-        if fim is not None:
-            params["end"] = fim
-        if pesquisa is not None:
-            params["search"] = pesquisa
+        if (inicio is None) != (fim is None):
+            raise ValueError("Indica inicio e fim juntos (ou nenhum dos dois).")
+        if inicio is None and not pesquisa and not matricula:
+            raise ValueError(
+                "Indica inicio+fim, pesquisa ou matricula: a API exige um destes "
+                "(numero_os e os restantes filtros só se juntam a eles)."
+            )
+        params: dict[str, Any] = _sem_nulos(
+            start=inicio,
+            end=fim,
+            search=pesquisa,
+            employee_id=id_mecanico,
+            vehicle_plate=matricula or None,
+            department_id=id_departamento,
+            warehouse_id=id_armazem,
+        )
+        if numero_os is not None:
+            params["service_order"] = await resolver_numero_os(client, numero_os)
 
         response = await client.get("/workshop/appointments", params=params)
-        return {"marcacoes": response.get("data", [])}
+        meta = response.get("meta") if isinstance(response, dict) else None
+        return {
+            "marcacoes": _lista(response),
+            "tem_mais": meta.get("truncated") if isinstance(meta, dict) else None,
+        }
 
     @mcp.tool()
     async def obter_marcacao_oficina(id_marcacao: int) -> dict[str, Any]:
@@ -1419,7 +1565,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             extra_viatura: campos adicionais para o registo da viatura (nomes da
                 API, ex. "brand_id", "model_id"); só usado se a viatura for
                 criada. Inclui os campos que a oficina define como
-                obrigatórios para viaturas novas (ver `criar_viatura`).
+                obrigatórios para viaturas novas (ver `criar_viatura`). Sem
+                "description" nem "km_counter": a API ignora-os (a tool
+                recusa-os); os km registam-se ao abrir a OS.
             extra_marcacao: campos adicionais para a marcação (como o `extra` de
                 `criar_marcacao_oficina`).
             confirm: `False` (omissão) só simula; `True` regista a viatura (se
@@ -1434,10 +1582,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "aviso" (só quando o cliente pedido não pôde ser aplicado)}.
 
         Erros:
-            `ValueError` se `matricula` for vazia, `inicio`/`fim` fora do
-            formato ou matrícula inexistente sem `criar_viatura_se_nao_existir`.
+            `ValueError` se `matricula` for vazia, datas fora do formato ou
+            matrícula inexistente sem `criar_viatura_se_nao_existir`.
             Marcação falhada após registar a viatura: o erro di-lo.
         """
+        _recusar_campos_ignorados(extra_viatura, _IGNORADOS_CRIAR_VIATURA)
         if not matricula.strip():
             raise ValueError(
                 "matricula não pode ser uma string vazia — esta tool exige uma "
@@ -1563,11 +1712,19 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         ativa: bool | None = None,
         limit: int | None = None,
         page: int | None = None,
+        vin: str | None = None,
+        matricula_contem: str | None = None,
+        descricao: str | None = None,
+        id_modelo: int | None = None,
+        id_combustivel: int | None = None,
+        criada_desde: str | None = None,
     ) -> dict[str, Any]:
-        """Pesquisa viaturas registadas na oficina por matrícula, marca,
-        proprietário, cliente de faturação ou data da próxima inspeção
-        (`GET /workshop/vehicles`). Para o detalhe de uma matrícula conhecida
-        (com nome do proprietário), usa `obter_viatura`.
+        """Pesquisa viaturas registadas na oficina por matrícula (inteira ou
+        parte), nº de quadro (VIN), descrição, marca, modelo, combustível,
+        proprietário, cliente de faturação, data da próxima inspeção ou data
+        de registo (`GET /workshop/vehicles`). Os filtros combinam-se. Para o
+        detalhe de uma matrícula conhecida (com nome do proprietário), usa
+        `obter_viatura`.
 
         Args:
             matricula: matrícula exata; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente). String vazia não filtra
@@ -1585,6 +1742,16 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             ativa: True só viaturas ativas, False só inativas.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
+            vin: nº de quadro (VIN), inteiro ou parte (ex. os últimos
+                dígitos).
+            matricula_contem: parte da matrícula, como está gravada (com
+                traços, ex. "FR-71" ou só "FR").
+            descricao: parte da descrição da viatura (marca, modelo e versão
+                por extenso, ex. "Golf").
+            id_modelo: ID do modelo ("id" de `listar_modelos_viatura`).
+            id_combustivel: ID do combustível ("id" de `listar_combustiveis`).
+            criada_desde: só viaturas registadas nesta data ou depois,
+                "AAAA-MM-DD" (para sincronizar viaturas novas).
 
         Returns:
             "viaturas": lista de {"plate", "description", "vin", "brand_id",
@@ -1610,6 +1777,19 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["limit"] = limit
         if page is not None:
             params["page"] = page
+        if vin:
+            params["filter[vin][ct]"] = vin.strip()
+        if matricula_contem:
+            params["filter[plate][ct]"] = matricula_contem.strip().upper()
+        if descricao:
+            params["filter[description][ct]"] = descricao
+        if id_modelo is not None:
+            params["model_id"] = id_modelo
+        if id_combustivel is not None:
+            params["fuel_id"] = id_combustivel
+        if criada_desde is not None:
+            validar_data_iso(criada_desde, "criada_desde")
+            params["filter[created_at][gte]"] = criada_desde
 
         response = await client.get("/workshop/vehicles", params=params)
         meta = response.get("meta", {})
@@ -1864,9 +2044,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
     @mcp.tool()
     async def listar_sugestoes_intervencao() -> dict[str, Any]:
-        """Subconjunto sugerido do catálogo de intervenções, mais curto que o
-        catálogo completo (`GET /workshop/interventions/suggestions`). Para o
-        catálogo inteiro, usa `listar_intervencoes`.
+        """Intervenções do catálogo ativas para a receção de viaturas — a
+        lista curta proposta ao rececionar (`GET
+        /workshop/interventions/suggestions`). Pode incluir intervenções com
+        "is_active" falso. Para o catálogo inteiro, usa `listar_intervencoes`.
 
         Returns:
             "sugestoes": mesmo formato de "intervencoes" em
@@ -2138,6 +2319,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def listar_avisos_manutencao(
         limit: int | None = None,
         page: int | None = None,
+        matricula: str | None = None,
+        concluido: bool | None = None,
+        data_limite_ate: str | None = None,
     ) -> dict[str, Any]:
         """Avisos de manutenção configurados por viatura, com km ou data limite
         (ex. "substituir correia de distribuição aos 90000 km")
@@ -2148,12 +2332,25 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
+            matricula: só os avisos desta viatura; aceita "34-FR-71",
+                "34FR71" ou "34 fr 71" (convertido automaticamente).
+            concluido: `False` só os avisos por cumprir; `True` só os já
+                cumpridos.
+            data_limite_ate: só avisos com data limite até este dia
+                (inclusive), "AAAA-MM-DD".
 
         Returns:
             "avisos": lista de {"plate", "km_vehicle" (km limite),
             "limit_date", "obs"}. "pagina", "por_pagina", "tem_mais".
         """
         params: dict[str, Any] = {}
+        if matricula:
+            params["filter[plate]"] = matricula
+        if concluido is not None:
+            params["filter[is_completed]"] = "T" if concluido else "F"
+        if data_limite_ate is not None:
+            validar_data_iso(data_limite_ate, "data_limite_ate")
+            params["filter[limit_date]"] = data_limite_ate
         if limit is not None:
             params["limit"] = limit
         if page is not None:
@@ -2210,13 +2407,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             matricula: matrícula da nova viatura; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente) — é gravada
                 no formato com traços.
-            extra: outros campos com os nomes da API (ex. "description",
-                "brand_id", "model_id", "version_id", "fuel_id", "vin" (nº de
-                quadro), "owner_customer_id", "billing_customer_id",
-                "km_counter"). Para
-                criar Ordens de Serviço depois, inclui "billing_customer_id" (ID
-                interno do cliente). Verifica o que ficou gravado com
-                `obter_viatura`.
+            extra: outros campos com os nomes da API: "brand_id", "model_id",
+                "version_id" (geram a descrição), "fuel_id", "vin" (nº de
+                quadro), "color", "door_count", "registration_plate_date"
+                ("AAAA-MM-DD"), "monthly_kms", "owner_customer_id",
+                "billing_customer_id" (precisas dele para abrir Ordens de
+                Serviço). Sem "description" nem "km_counter": a API
+                ignora-os (a tool recusa-os); os km registam-se ao abrir a OS.
             confirm: `False` (omissão) só simula; `True` regista a viatura.
 
         Returns:
@@ -2226,7 +2423,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Erros:
             422 se a matrícula já existir ou algum campo de `extra` for inválido.
+            `ValueError` se `extra` trouxer "description" ou "km_counter".
         """
+        _recusar_campos_ignorados(extra, _IGNORADOS_CRIAR_VIATURA)
         dados: dict[str, Any] = {"plate": matricula}
         mesclar_extra(dados, extra)
 
@@ -2256,15 +2455,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Args:
             descricao: descrição da intervenção (campo "description").
             tempo_estimado: tempo estimado em MINUTOS (campo "estimated_time").
-            extra: outros campos com os nomes da API (ex. "value_without_vat",
-                "vat_id", "department_id").
+            extra: outros campos com os nomes da API: "value_without_vat",
+                "vat_id", "is_active", "is_splittable" (pode ser interrompida
+                a meio), "sequence" (ordem de execução numa marcação; 0 = sem
+                ordem; não pode repetir outra intervenção), "depends_on" (IDs
+                das intervenções de que depende). O departamento não se
+                define pela API (a tool recusa "department_id").
 
         Returns:
             A intervenção criada (mesmo formato de `obter_intervencao`).
 
         Erros:
-            422 se algum campo for inválido.
+            422 se algum campo for inválido, a sequência já estiver usada ou
+            as dependências criarem um ciclo. `ValueError` com "department_id".
         """
+        _recusar_campos_ignorados(extra, _IGNORADOS_INTERVENCAO)
         dados: dict[str, Any] = {
             "description": descricao,
             "estimated_time": tempo_estimado,
@@ -2289,15 +2494,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 `listar_intervencoes`).
             descricao: nova descrição; omite para manter.
             tempo_estimado: novo tempo estimado em minutos; omite para manter.
-            extra: outros campos a alterar, com os nomes da API (ex.
-                "value_without_vat").
+            extra: outros campos a alterar, com os nomes da API (os mesmos de
+                `criar_intervencao`, ex. "value_without_vat"; "depends_on"
+                substitui a lista toda). Sem "department_id": a API ignora-o.
 
         Returns:
             A intervenção atualizada.
 
         Erros:
-            404 se não existir intervenção com esse ID.
+            404 se não existir intervenção com esse ID. `ValueError` com
+            "department_id".
         """
+        _recusar_campos_ignorados(extra, _IGNORADOS_INTERVENCAO)
         dados: dict[str, Any] = {}
         if descricao is not None:
             dados["description"] = descricao
@@ -2469,6 +2677,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def criar_ordem_servico(
         matricula: str,
         linhas: list[dict[str, Any]],
+        id_cliente: int | None = None,
+        quilometros: int | None = None,
         extra: dict[str, Any] | None = None,
         confirm: bool = False,
     ) -> dict[str, Any]:
@@ -2476,45 +2686,63 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         (`POST /workshop/service-orders`). Para registar só a entrada da viatura,
         sem linhas, usa `criar_rascunho_ordem_servico`.
 
-        Por omissão (`confirm=False`) só simula: mostra o pedido e o cliente de
-        faturação da viatura (sem ele a criação falha); mostra-o ao utilizador
-        e só depois repete com `confirm=True`.
+        Por omissão (`confirm=False`) só simula: mostra o pedido e o cliente a
+        faturar; mostra-o ao utilizador e só depois repete com `confirm=True`.
 
-        A viatura tem de ter "billing_customer_id" (cliente de faturação)
-        definido — "owner_customer_id" não basta. Sem ele a API devolve 409.
-        As linhas usam "article_id"/"unit_price", não os nomes
-        "idarticle"/"sellingprice" dos documentos de venda/compra. As OS
-        criadas pela API podem ter uma série própria no "document_number"
-        (ex. "OSV 9999/<n>").
+        O cliente faturado é `id_cliente` ou, sem ele, o "billing_customer_id"
+        da viatura ("owner_customer_id" não conta). As linhas usam
+        "article_id"/"unit_price", não "idarticle"/"sellingprice". As OS
+        criadas pela API podem ter série própria (ex. "OSV 9999/<n>").
+        Mecânico, vendedor e observações técnicas definem-se a seguir com
+        `atualizar_ordem_servico`.
 
         Args:
-            matricula: matrícula de uma viatura registada com
-                "billing_customer_id"; aceita "34-FR-71", "34FR71" ou "34 fr 71" (convertido automaticamente).
+            matricula: matrícula de uma viatura registada; aceita "34-FR-71",
+                "34FR71" ou "34 fr 71" (convertido automaticamente).
             linhas: lista de {"article_id", "quantity", "unit_price"} e,
                 opcionais, "discount" (%), "vat_id" e "reason_exemption_vat"
                 (motivo de isenção, de `listar_tabela_apoio`). "article_id" vem
                 de `procurar_artigos` (pode ser um código de serviço, ex. "-");
                 o artigo de mão-de-obra do tenant está em
                 `obter_parametros_oficina`.
-            extra: outros campos do cabeçalho com os nomes da API (ex.
-                "mechanic_id", "observations", "interventions": lista de {"id"
-                de `listar_intervencoes`, "estimated_time"}).
+            id_cliente: cliente a faturar (ID interno, ver `procurar_clientes`;
+                campo "customer_id"). Omite para usar o cliente de faturação
+                da viatura.
+            quilometros: km atuais da viatura (campo "km_counter", maior que
+                0); é assim que os km da viatura ficam registados.
+            extra: outros campos do cabeçalho com os nomes da API:
+                "observations", "expected_delivery_date" e "reception_date"
+                ("AAAA-MM-DD" ou com hora), "department_id", "series",
+                "currency_code", "awaiting_authorization", "status" ("ESP" ou
+                "RAS"), "appointment_date" com "appointment_interval"
+                ("HH:MM-HH:MM"; módulo CRM), "interventions" (lista de {"id" de
+                `listar_intervencoes`, "estimated_time"}).
             confirm: `False` (omissão) só simula; `True` cria a OS.
 
         Returns:
             Simulação: "simulacao", "aviso", "pedido", "cliente_faturacao"
-            ("billing_customer_id" da viatura; `None` = a criação falharia com
-            409) e "total_estimado_sem_iva" (soma de quantidade vezes "unit_price";
-            linhas sem preço contam 0). Com `confirm=True`: a OS criada (mesmo formato de
-            `obter_ordem_servico`), com "number" (número interno, usa nas outras
-            tools de OS) e "document_number".
+            (`id_cliente` ou o "billing_customer_id" da viatura; `None` = a
+            criação falharia com 409) e "total_estimado_sem_iva" (soma de
+            quantidade vezes "unit_price"; linhas sem preço contam 0). Com
+            `confirm=True`: {"number" (número interno, usa nas outras tools de
+            OS), "document_number", "status", "date", "plate", "customer_id",
+            "total", "observations"}.
 
         Erros:
-            409 "Missing or invalid customer for plate" se a viatura não tiver
-            "billing_customer_id" válido. 422 se faltarem campos obrigatórios
-            em alguma linha. 404 na simulação se a viatura não existir.
+            409 "Missing or invalid customer for plate" sem `id_cliente` nem
+            "billing_customer_id" válido na viatura; "Invalid customer_id"
+            com `id_cliente` inexistente. 422 se faltar um campo numa linha.
+            404 na simulação se a viatura não existir. `ValueError` se
+            `quilometros` não for positivo ou com "mechanic_id" em `extra`.
         """
+        _recusar_campos_ignorados(extra, _IGNORADOS_CRIAR_OS)
+        if quilometros is not None and quilometros <= 0:
+            raise ValueError("quilometros tem de ser maior que 0 (a API recusa 0 ou negativos).")
         dados: dict[str, Any] = {"plate": matricula, "lines": linhas}
+        if id_cliente is not None:
+            dados["customer_id"] = id_cliente
+        if quilometros is not None:
+            dados["km_counter"] = quilometros
         mesclar_extra(dados, extra)
 
         if not confirm:
@@ -2528,12 +2756,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 for linha in linhas
                 if isinstance(linha, dict)
             )
+            cliente = dados.get("customer_id")
+            if not cliente and isinstance(viatura, dict):
+                cliente = viatura.get("billing_customer_id")
             return simular_escrita(
                 f"abrir uma Ordem de Serviço para a viatura {matricula}",
                 "POST", "/workshop/service-orders", dados,
-                cliente_faturacao=(
-                    viatura.get("billing_customer_id") if isinstance(viatura, dict) else None
-                ),
+                cliente_faturacao=cliente or None,
                 total_estimado_sem_iva=round(total, 2),
             )
 
@@ -2851,6 +3080,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         data_fim: str | None = None,
         limit: int | None = None,
         page: int | None = None,
+        entrega_prevista_inicio: str | None = None,
+        entrega_prevista_fim: str | None = None,
+        nome_cliente: str | None = None,
     ) -> dict[str, Any]:
         """Monitor de Ordens de Serviço em curso com viatura detalhada (marca,
         modelo, versão e combustível por nome), "document_number", orçamentos e
@@ -2872,6 +3104,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             data_fim: data máxima da OS, "AAAA-MM-DD".
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
+            entrega_prevista_inicio: só OS com entrega prevista nesta data ou
+                depois, "AAAA-MM-DD".
+            entrega_prevista_fim: só OS com entrega prevista até esta data,
+                "AAAA-MM-DD".
+            nome_cliente: parte do nome de faturação da OS.
 
         Returns:
             "ordens_servico": lista com "number" (número interno),
@@ -2890,7 +3127,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             limit=limit,
             page=page,
         )
-        params.update(_filtros_monitor(numero_os, data_inicio, data_fim))
+        params.update(_filtros_monitor(
+            numero_os, data_inicio, data_fim,
+            entrega_prevista_inicio, entrega_prevista_fim, nome_cliente,
+        ))
 
         response = await client.get("/workshop/monitor/service-orders", params=params)
         meta = response.get("meta", {})

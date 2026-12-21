@@ -5,6 +5,7 @@ preços, famílias, armazéns, kits, lotes e contagens.
 from __future__ import annotations
 
 import base64
+import datetime
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -18,6 +19,7 @@ from ._shared import (
     normalizar_series_lote,
     obter_ou_404,
     registar_tools_eliminacao,
+    segmento_artigo,
     simular_escrita,
     validar_data_iso,
 )
@@ -57,6 +59,56 @@ def _linha_tabela_precos(linha: Any) -> Any:
         else:
             limpa[chave] = valor
     return limpa
+
+
+def _data_hora(valor: str | None, nome: str, hora: str) -> str | None:
+    """Data "AAAA-MM-DD" ou data/hora "AAAA-MM-DD HH:MM:SS" no formato que os
+    filtros de intervalo da tabela de preços exigem (com hora)."""
+    if valor is None:
+        return None
+    texto = valor.strip()
+    if len(texto) == 10:
+        validar_data_iso(texto, nome)
+        return f"{texto} {hora}"
+    try:
+        datetime.datetime.strptime(texto, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        raise ValueError(
+            f"{nome}={valor!r}: usa \"AAAA-MM-DD\" ou \"AAAA-MM-DD HH:MM:SS\"."
+        ) from None
+    return texto
+
+
+def _erro_lote_artigos(exc: OfficegestAPIError, tool_individual: str) -> OfficegestAPIError:
+    """Erro claro para a falha conhecida das rotas de artigos em lote (a
+    validação da lista não existe na API e recusa todos os pedidos)."""
+    if exc.status_code != 422 or "min:1" not in f"{exc} {exc.body}":
+        return exc
+    return OfficegestAPIError(
+        status_code=exc.status_code,
+        message=(
+            "A versão atual da API recusa sempre esta rota de artigos em lote "
+            "(problema conhecido, a corrigir numa versão futura); nada foi gravado. "
+            f"Faz um pedido por artigo com `{tool_individual}`."
+        ),
+        endpoint=exc.endpoint,
+        body=exc.body,
+    )
+
+
+def _contagem_sem_linhas_lidas(resultado: dict[str, Any]) -> bool:
+    """Resposta de `POST /stocks/recounts/{id}/lines` quando a API não leu a
+    lista: nenhuma linha registada e uma só recusa sem artigo, código de
+    barras nem quantidade (as linhas enviadas têm sempre artigo ou código de
+    barras e quantidade)."""
+    erros = resultado.get("lines_error")
+    return (
+        not resultado.get("lines_success")
+        and isinstance(erros, list)
+        and len(erros) == 1
+        and isinstance(erros[0], dict)
+        and all(erros[0].get(campo) is None for campo in ("article_id", "barcode", "quantity"))
+    )
 
 
 def _parametros(**valores: Any) -> dict[str, Any]:
@@ -190,7 +242,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             404 se não existir artigo com essa referência.
         """
         try:
-            response = await client.get(f"/stocks/articles/{id_artigo}")
+            response = await client.get(f"/stocks/articles/{segmento_artigo(id_artigo)}")
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
                 status_code=exc.status_code,
@@ -365,8 +417,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         mesclar_extra(dados, extra)
 
         try:
-            await client.patch(f"/stocks/articles/{id_artigo}", json=dados)
-            response = await client.get(f"/stocks/articles/{id_artigo}")
+            await client.patch(f"/stocks/articles/{segmento_artigo(id_artigo)}", json=dados)
+            response = await client.get(f"/stocks/articles/{segmento_artigo(id_artigo)}")
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
                 status_code=exc.status_code,
@@ -376,6 +428,16 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             ) from exc
 
         return Artigo(**response["data"]).model_dump(exclude_none=True)
+
+    async def _com_nome_atual(endpoint: str, extra: dict[str, Any]) -> dict[str, Any]:
+        """Corpo do PATCH de famílias: a API exige "name"; sem ele, usa o atual."""
+        dados = dict(extra)
+        if "name" not in dados:
+            atual = await client.get(endpoint)
+            nome = (atual.get("data") or {}).get("name") if isinstance(atual, dict) else None
+            if nome is not None:
+                dados["name"] = nome
+        return dados
 
     @mcp.tool()
     async def listar_familias(
@@ -470,7 +532,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         extra: dict[str, Any],
     ) -> dict[str, Any]:
         """Altera o nome ou as percentagens de uma família de artigos existente (`PATCH
-        /stocks/families/{id}`). O código ("id") não pode ser alterado.
+        /stocks/families/{id}`). O código ("id") não pode ser alterado. A API exige
+        sempre o nome: sem "name" em `extra`, a tool reenvia o nome atual.
 
         Args:
             id_familia: código da família (ex. "01"), campo "id" de `listar_familias`.
@@ -484,7 +547,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             404 se não existir família com esse código.
         """
         try:
-            response = await client.patch(f"/stocks/families/{id_familia}", json=extra)
+            dados = await _com_nome_atual(f"/stocks/families/{id_familia}", extra)
+            response = await client.patch(f"/stocks/families/{id_familia}", json=dados)
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
                 status_code=exc.status_code,
@@ -602,11 +666,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     ) -> dict[str, Any]:
         """Altera uma subfamília existente (`PATCH
         /stocks/families/{id}/subfamilies/{sub}`). O código não pode ser alterado.
+        A API exige sempre o nome: sem "name" em `extra`, a tool reenvia o atual.
 
         Args:
             id_familia: código da família-mãe, campo "id" de `listar_familias`.
             id_subfamilia: código da subfamília, campo "id" de `listar_subfamilias`.
-            extra: campos a alterar (ex. "name").
+            extra: campos a alterar: "name", "commission_percentage",
+                "min_profit_margin".
 
         Returns:
             A subfamília atualizada.
@@ -615,8 +681,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             404 se a família ou a subfamília não existirem.
         """
         try:
+            endpoint = f"/stocks/families/{id_familia}/subfamilies/{id_subfamilia}"
             response = await client.patch(
-                f"/stocks/families/{id_familia}/subfamilies/{id_subfamilia}", json=extra
+                endpoint, json=await _com_nome_atual(endpoint, extra)
             )
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
@@ -757,7 +824,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     ) -> dict[str, Any]:
         """Altera uma sub-subfamília existente (`PATCH
         /stocks/families/{id}/subfamilies/{sub}/subsubfamilies/{subsub}`). O código
-        não pode ser alterado.
+        não pode ser alterado. A API exige sempre o nome: sem "name" em `extra`, a
+        tool reenvia o atual.
 
         Args:
             id_familia: código da família-avó, campo "id" de `listar_familias`.
@@ -765,7 +833,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 `listar_subfamilias`.
             id_subsubfamilia: código da sub-subfamília, campo "id" de
                 `listar_subsubfamilias`.
-            extra: campos a alterar (ex. "name").
+            extra: campos a alterar: "name", "commission_percentage",
+                "min_profit_margin".
 
         Returns:
             A sub-subfamília atualizada.
@@ -774,10 +843,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             404 se algum dos três códigos não existir.
         """
         try:
-            response = await client.patch(
+            endpoint = (
                 f"/stocks/families/{id_familia}/subfamilies/{id_subfamilia}"
-                f"/subsubfamilies/{id_subsubfamilia}",
-                json=extra,
+                f"/subsubfamilies/{id_subsubfamilia}"
+            )
+            response = await client.patch(
+                endpoint, json=await _com_nome_atual(endpoint, extra)
             )
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
@@ -1320,7 +1391,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             (sem total).
         """
         params = _parametros(warehouse_id=id_armazem, limit=limit, page=page)
-        response = await client.get(f"/stocks/articles/{id_artigo}/warehouses", params=params)
+        response = await client.get(f"/stocks/articles/{segmento_artigo(id_artigo)}/warehouses", params=params)
         meta = response.get("meta", {})
         return {
             "armazens": response.get("data", []),
@@ -1354,7 +1425,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             `listar_stock_armazens_artigo`), não só o alterado.
         """
         response = await client.patch(
-            f"/stocks/articles/{id_artigo}/warehouses/{id_armazem}", json=extra
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/warehouses/{id_armazem}", json=extra
         )
         return {"armazens": response.get("data", [])}
 
@@ -1386,7 +1457,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """
         params = _parametros(complementary_id=id_complementar, limit=limit, page=page)
         response = await client.get(
-            f"/stocks/articles/{id_artigo}/complementaries", params=params
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/complementaries", params=params
         )
         meta = response.get("meta", {})
         return {
@@ -1433,11 +1504,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         if not confirm:
             return simular_escrita(
                 f"associar o artigo '{id_complementar}' como complementar de '{id_artigo}'",
-                "POST", f"/stocks/articles/{id_artigo}/complementaries", dados,
+                "POST", f"/stocks/articles/{segmento_artigo(id_artigo)}/complementaries", dados,
             )
 
         response = await client.post(
-            f"/stocks/articles/{id_artigo}/complementaries", json=dados
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/complementaries", json=dados
         )
         return response.get("data", {})
 
@@ -1463,7 +1534,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "tem_mais" (sem total).
         """
         response = await client.get(
-            f"/stocks/articles/{id_artigo}/equivalents",
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/equivalents",
             params=_parametros(limit=limit, page=page),
         )
         meta = response.get("meta", {})
@@ -1498,7 +1569,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             relação. "pagina", "por_pagina", "tem_mais".
         """
         response = await client.get(
-            f"/stocks/articles/{id_artigo}/sets", params=_parametros(limit=limit, page=page)
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/sets", params=_parametros(limit=limit, page=page)
         )
         meta = response.get("meta", {})
         return {
@@ -1533,7 +1604,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             não for um kit. "pagina", "por_pagina", "tem_mais".
         """
         response = await client.get(
-            f"/stocks/articles/{id_artigo}/kits", params=_parametros(limit=limit, page=page)
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/kits", params=_parametros(limit=limit, page=page)
         )
         meta = response.get("meta", {})
         return {
@@ -1550,10 +1621,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         validade_ate: str | None = None,
         limit: int | None = None,
         page: int | None = None,
+        id_armazem: int | None = None,
+        codigo_lote: str | None = None,
     ) -> dict[str, Any]:
         """Lista os lotes de um artigo (`GET /stocks/articles/{id}/lots`); só se aplica a
         artigos com `use_lots: true` (ver `obter_artigo`). Para registar um lote usa
-        `criar_lote_artigo`.
+        `criar_lote_artigo`. Com `id_armazem` mostra só os lotes desse armazém e o
+        stock de cada um (o que precisas para escolher o lote num movimento de
+        stock, montagem de kit ou contagem); com `codigo_lote` confirma se um lote
+        existe.
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
@@ -1562,15 +1638,22 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 lotes a expirar ou já expirados).
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
+            id_armazem: só lotes deste armazém ("id" de `listar_armazens`); cada lote
+                passa a trazer "warehouse_id" e "stock" (quantidade nesse armazém).
+            codigo_lote: só o lote com este código exato (campo "id").
 
         Returns:
             "lotes": lista de {"id", "description", "entry_date",
-            "expiration_date", ...}. "pagina", "por_pagina", "tem_mais".
+            "expiration_date", ...; com `id_armazem`, "warehouse_id" e "stock"}
+            (vazia se não houver). "pagina", "por_pagina", "tem_mais".
 
         Erros:
-            ValueError se uma data não for "AAAA-MM-DD".
+            ValueError se uma data não for "AAAA-MM-DD". 422 se o armazém não
+            existir.
         """
-        params = _parametros(limit=limit, page=page)
+        params = _parametros(
+            warehouse_id=id_armazem, id=codigo_lote, limit=limit, page=page
+        )
         if validade_desde is not None:
             validar_data_iso(validade_desde, "validade_desde")
             params["filter[expiration_date][gte]"] = validade_desde
@@ -1578,7 +1661,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             validar_data_iso(validade_ate, "validade_ate")
             params["filter[expiration_date][lte]"] = validade_ate
 
-        response = await client.get(f"/stocks/articles/{id_artigo}/lots", params=params)
+        response = await client.get(f"/stocks/articles/{segmento_artigo(id_artigo)}/lots", params=params)
         meta = response.get("meta", {})
         return {
             "lotes": response.get("data", []),
@@ -1626,10 +1709,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         if not confirm:
             return simular_escrita(
                 f"registar o lote '{id_lote}' no artigo '{id_artigo}'",
-                "POST", f"/stocks/articles/{id_artigo}/lots", dados,
+                "POST", f"/stocks/articles/{segmento_artigo(id_artigo)}/lots", dados,
             )
 
-        response = await client.post(f"/stocks/articles/{id_artigo}/lots", json=dados)
+        response = await client.post(f"/stocks/articles/{segmento_artigo(id_artigo)}/lots", json=dados)
         return response.get("data", {})
 
     @mcp.tool()
@@ -1668,7 +1751,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         )
 
         response = await client.get(
-            f"/stocks/articles/{id_artigo}/serial-numbers", params=params
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/serial-numbers", params=params
         )
         meta = response.get("meta", {})
         return {
@@ -1684,10 +1767,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_fornecedor: int | None = None,
         limit: int | None = None,
         page: int | None = None,
+        codigo_no_fornecedor: str | None = None,
+        nome_fornecedor: str | None = None,
     ) -> dict[str, Any]:
-        """Lista os fornecedores associados a um artigo, útil para comparar preços de
-        compra (`GET /stocks/articles/{id}/suppliers`). Só leitura: a API não permite
-        criar estas associações.
+        """Lista os fornecedores associados a um artigo, com a referência do artigo
+        em cada fornecedor e o preço de compra (`GET
+        /stocks/articles/{id}/suppliers`). Usa para comparar preços de compra e
+        para validar, antes de uma encomenda ou compra, se o artigo está associado
+        a um fornecedor e com que referência: com `id_fornecedor` e/ou
+        `codigo_no_fornecedor`, uma lista vazia quer dizer que o artigo existe mas
+        não está associado (ou tem outra referência nesse fornecedor); um artigo
+        que não existe dá 404. Só leitura: a API não permite criar estas
+        associações.
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
@@ -1695,15 +1786,28 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 `procurar_fornecedores`).
             limit: máximo de fornecedores por página (omissão 50, máximo 250).
             page: número da página, a partir de 1.
+            codigo_no_fornecedor: só associações com esta referência exata do
+                artigo no fornecedor (campo "supplier_number_id").
+            nome_fornecedor: só fornecedores cujo nome contenha este texto.
 
         Returns:
             "fornecedores": lista de {"supplier_id", "supplier_name",
             "supplier_number_id" (referência do artigo no fornecedor), "price",
             "discount1" a "discount5", "preferential"} (vazia se não houver).
             "pagina", "por_pagina", "tem_mais".
+
+        Erros:
+            404 se o artigo não existir.
         """
-        params = _parametros(supplier_id=id_fornecedor, limit=limit, page=page)
-        response = await client.get(f"/stocks/articles/{id_artigo}/suppliers", params=params)
+        params = _parametros(
+            supplier_id=id_fornecedor,
+            supplier_number_id=codigo_no_fornecedor,
+            limit=limit,
+            page=page,
+        )
+        if nome_fornecedor is not None:
+            params["filter[supplier_name][like]"] = nome_fornecedor
+        response = await client.get(f"/stocks/articles/{segmento_artigo(id_artigo)}/suppliers", params=params)
         meta = response.get("meta", {})
         return {
             "fornecedores": response.get("data", []),
@@ -1734,7 +1838,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "tem_mais".
         """
         params = _parametros(subject=assunto, limit=limit, page=page)
-        response = await client.get(f"/stocks/articles/{id_artigo}/notes", params=params)
+        response = await client.get(f"/stocks/articles/{segmento_artigo(id_artigo)}/notes", params=params)
         meta = response.get("meta", {})
         return {
             "notas": response.get("data", []),
@@ -1782,7 +1886,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_discount_type=id_tipo_desconto,
         )
         response = await client.get(
-            f"/stocks/articles/{id_artigo}/prices-config", params=params
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/prices-config", params=params
         )
         return {"configuracao": response.get("data")}
 
@@ -1809,7 +1913,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             404 se o artigo não tiver foto.
         """
         try:
-            response = await client.get(f"/stocks/articles/{id_artigo}/image")
+            response = await client.get(f"/stocks/articles/{segmento_artigo(id_artigo)}/image")
         except OfficegestNotFoundError as exc:
             raise OfficegestNotFoundError(
                 status_code=exc.status_code,
@@ -1859,7 +1963,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         dados: dict[str, Any] = {"image": conteudo_base64}
         if base64_url_safe:
             dados["url_safe"] = True
-        response = await client.post(f"/stocks/articles/{id_artigo}/photo", json=dados)
+        response = await client.post(f"/stocks/articles/{segmento_artigo(id_artigo)}/photo", json=dados)
         return response.get("data", {})
 
     @mcp.tool()
@@ -1894,17 +1998,17 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         if aplicar:
             atual = await obter_ou_404(
                 client,
-                f"/stocks/articles/{id_artigo}",
+                f"/stocks/articles/{segmento_artigo(id_artigo)}",
                 f"Não existe nenhum artigo com o ID '{id_artigo}' no Officegest.",
             )
             codigo_anterior = (atual or {}).get("barcode")
 
-        response = await client.patch(f"/stocks/articles/{id_artigo}/generate-barcode", json={})
+        response = await client.patch(f"/stocks/articles/{segmento_artigo(id_artigo)}/generate-barcode", json={})
         codigo = response.get("data", {}).get("barcode")
 
         aplicado = False
         if aplicar and codigo:
-            await client.patch(f"/stocks/articles/{id_artigo}", json={"barcode": codigo})
+            await client.patch(f"/stocks/articles/{segmento_artigo(id_artigo)}", json={"barcode": codigo})
             aplicado = True
 
         return {"codigo_barras": codigo, "aplicado": aplicado, "codigo_anterior": codigo_anterior}
@@ -1924,7 +2028,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "codigo_barras_extra": o valor gerado (não aplicado).
         """
         response = await client.patch(
-            f"/stocks/articles/{id_artigo}/generate-extra-barcode", json={}
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/generate-extra-barcode", json={}
         )
         return {"codigo_barras_extra": response.get("data", {}).get("barcode")}
 
@@ -2102,28 +2206,31 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         page: int | None = None,
     ) -> dict[str, Any]:
         """Lista as campanhas/regras de preço especiais de um artigo: preços fixos ou
-        descontos sobre o preço base (`GET /stocks/articles/{id}/prices-table`).
+        descontos sobre o preço base, gerais ou por classificação de cliente e
+        condição de pagamento (`GET /stocks/articles/{id}/prices-table`).
         Para criar ou editar usa `criar_campanha_preco`; para a configuração de preços
         do artigo, `obter_configuracao_precos_artigo`; para o preço final de um
         cliente, `consultar_precos_cliente`.
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
-            tipo: só campanhas deste tipo (campo "type", ex. "D").
+            tipo: só campanhas deste tipo (campo "type"; as criadas pela API têm "D").
             data: só campanhas válidas nesta data, "AAAA-MM-DD".
             limit: máximo de campanhas por página (omissão 50, máximo 250).
             page: número da página, a partir de 1.
 
         Returns:
-            "campanhas": lista de {"id", "type" (com o artigo, identifica a campanha
-            em `criar_campanha_preco`), "description", "article_id", "price",
-            "discount_perc" a "discount_perc5"}. "pagina", "por_pagina", "tem_mais".
+            "campanhas": lista de {"id", "type", "description", "article_id",
+            "classification_id", "payment_method_id" (com o artigo, identificam a
+            regra em `criar_campanha_preco`), "price", "discount_perc" a
+            "discount_perc5", "start_date", "end_date"}. "pagina", "por_pagina",
+            "tem_mais".
         """
         if data is not None:
             validar_data_iso(data, "data")
         params = _parametros(price_type=tipo, date=data, limit=limit, page=page)
         response = await client.get(
-            f"/stocks/articles/{id_artigo}/prices-table", params=params
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/prices-table", params=params
         )
         meta = response.get("meta", {})
         return {
@@ -2137,43 +2244,101 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def criar_campanha_preco(
         id_artigo: str,
         preco: float,
-        tipo: str | None = None,
         descricao: str | None = None,
         extra: dict[str, Any] | None = None,
+        desconto_percentagem: float | None = None,
+        id_classificacao: str | None = None,
+        id_condicao_pagamento: str | None = None,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
     ) -> dict[str, Any]:
-        """Cria OU edita uma campanha de preço de um artigo (`POST
-        /stocks/prices-table`): é um upsert pela combinação artigo + `tipo`.
-        Se o artigo já tiver uma campanha desse tipo, esta SUBSTITUI-A (preço,
-        descrição e descontos; mantém o "id"), sem erro nem aviso; não há rota de
-        edição separada. Cada artigo tem no máximo uma campanha por tipo: criar
-        duas com o mesmo tipo (ou ambas sem `tipo`) deixa só a última. Antes de
-        criar, vê com `listar_campanhas_preco_artigo` os tipos já usados e, para
-        uma campanha adicional, usa um `tipo` diferente.
+        """Cria OU substitui uma regra de preço (campanha) de um artigo (`POST
+        /stocks/prices-table`). A regra é identificada pelo artigo + classificação
+        de cliente + condição de pagamento (omitidas = regra geral do artigo): se
+        já existir uma regra com essa combinação, é SUBSTITUÍDA por inteiro (preço,
+        desconto, descrição e datas; os campos omitidos ficam vazios), sem erro;
+        as datas não distinguem regras. Para uma campanha adicional usa outra
+        classificação ou condição de pagamento. Vê antes as regras com
+        `listar_campanhas_preco_artigo`; a resposta indica em "campanha_anterior"
+        a regra substituída.
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
-            preco: preço da campanha (campo "price").
-            tipo: tipo de campanha (campo "type", ex. "D"); sem lista de valores
-                conhecida. Omitido, a API usa o seu valor por omissão.
-            descricao: descrição da campanha.
-            extra: campos opcionais "discount_perc" a "discount_perc5".
+            preco: preço da regra (campo "price", >= 0).
+            descricao: descrição da regra.
+            extra: só "discount_perc" (o mesmo que `desconto_percentagem`); a API
+                não guarda "type" nem "discount_perc2" a "discount_perc5".
+            desconto_percentagem: desconto em %, de 0 a 100.
+            id_classificacao: código da classificação de cliente a que a regra se
+                aplica (omitido = todos os clientes).
+            id_condicao_pagamento: código da condição de pagamento a que a regra
+                se aplica (omitido = todas).
+            data_inicio: início da validade, "AAAA-MM-DD".
+            data_fim: fim da validade, "AAAA-MM-DD" (inclusive).
 
         Returns:
-            A campanha criada/atualizada, com os campos de
-            `listar_campanhas_preco_artigo`.
+            "campanha": a regra gravada, com os campos de
+            `listar_campanhas_preco_artigo`. "criada": true se é nova, false se
+            substituiu outra. "campanha_anterior": a regra substituída (ou null).
 
         Erros:
-            422 se o artigo não existir ou faltar o preço.
+            ValueError se `extra` tiver outro campo ou uma data não for
+            "AAAA-MM-DD". 422 se o artigo, a classificação ou a condição de
+            pagamento não existirem, ou o preço for negativo.
         """
         dados: dict[str, Any] = {"article_id": id_artigo, "price": preco}
-        if tipo is not None:
-            dados["type"] = tipo
-        if descricao is not None:
-            dados["description"] = descricao
+        opcionais = {
+            "description": descricao,
+            "discount_perc": desconto_percentagem,
+            "classification_id": id_classificacao,
+            "payment_method_id": id_condicao_pagamento,
+            "start_date": data_inicio,
+            "end_date": data_fim,
+        }
+        dados.update({k: v for k, v in opcionais.items() if v is not None})
+        for valor, nome in ((data_inicio, "data_inicio"), (data_fim, "data_fim")):
+            if valor is not None:
+                validar_data_iso(valor, nome)
+        recusados = sorted(set(extra or {}) - {"discount_perc"})
+        if recusados:
+            raise ValueError(
+                f"extra tem campos que a API não guarda nesta rota: {recusados}. "
+                "Usa os parâmetros da tool (desconto_percentagem, id_classificacao, "
+                "id_condicao_pagamento, data_inicio, data_fim); a regra não tem "
+                "tipo nem descontos 2 a 5."
+            )
         mesclar_extra(dados, extra)
 
+        regras: list[Any] = []
+        for pagina in range(1, 21):
+            try:
+                atuais = await client.get(
+                    f"/stocks/articles/{segmento_artigo(id_artigo)}/prices-table",
+                    params={"limit": _MAX_POR_PAGINA, "page": pagina},
+                )
+            except OfficegestNotFoundError as exc:
+                raise nao_encontrado(
+                    exc, f"Não existe nenhum artigo com o código '{id_artigo}'."
+                ) from exc
+            dados_pagina = atuais.get("data") or []
+            regras += dados_pagina if isinstance(dados_pagina, list) else []
+            if not (atuais.get("meta") or {}).get("has_more") or not dados_pagina:
+                break
+        anterior = next(
+            (
+                regra for regra in regras
+                if isinstance(regra, dict)
+                and regra.get("classification_id") == dados.get("classification_id")
+                and regra.get("payment_method_id") == dados.get("payment_method_id")
+            ),
+            None,
+        )
         response = await client.post("/stocks/prices-table", json=dados)
-        return response.get("data", {})
+        return {
+            "campanha": response.get("data", {}),
+            "criada": anterior is None,
+            "campanha_anterior": anterior,
+        }
 
     async def eliminar_modelo_etiqueta(id_modelo: int, confirm: bool = False) -> dict[str, Any]:
         """ELIMINA PERMANENTEMENTE um modelo de etiqueta (`DELETE
@@ -2469,7 +2634,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "por_pagina", "tem_mais".
         """
         response = await client.get(
-            f"/stocks/articles/{id_artigo}/extra-fields",
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/extra-fields",
             params=_parametros(limit=limit, page=page),
         )
         meta = response.get("meta", {})
@@ -2506,11 +2671,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """
         try:
             await client.post(
-                f"/stocks/articles/{id_artigo}/extra-fields", json={"group_id": id_grupo}
+                f"/stocks/articles/{segmento_artigo(id_artigo)}/extra-fields", json={"group_id": id_grupo}
             )
         except OfficegestNotFoundError as exc:
             raise nao_encontrado(exc, f"Não existe nenhum artigo com a referência '{id_artigo}'.") from exc
-        response = await client.get(f"/stocks/articles/{id_artigo}/extra-fields")
+        response = await client.get(f"/stocks/articles/{segmento_artigo(id_artigo)}/extra-fields")
         return {"campos": response.get("data", [])}
 
     @mcp.tool()
@@ -2545,7 +2710,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         if any(not str(v) for v in valores.values()):
             raise ValueError("Os valores não podem ser texto vazio (a API recusa-os).")
         response = await client.patch(
-            f"/stocks/articles/{id_artigo}/extra-fields",
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/extra-fields",
             json={"extrafields": [{"id": str(i), "value": str(v)} for i, v in valores.items()]},
         )
         dados = (response or {}).get("data", {})
@@ -2631,7 +2796,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             404 se o artigo não existir. 409 "Article has transactions" se tiver
             movimentos.
         """
-        endpoint = f"/stocks/articles/{id_artigo}"
+        endpoint = f"/stocks/articles/{segmento_artigo(id_artigo)}"
         atual = await obter_ou_404(client, endpoint, f"Não existe nenhum artigo com o código '{id_artigo}'.")
         return await executar_eliminacao(
             client,
@@ -2666,13 +2831,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """
         atuais = await obter_ou_404(
             client,
-            f"/stocks/articles/{id_artigo}/extra-fields",
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/extra-fields",
             f"Não existe nenhum artigo com o código '{id_artigo}'.",
         )
         return await executar_eliminacao(
             client,
             acao="remover_grupo_campos_extra_artigo",
-            endpoint=f"/stocks/articles/{id_artigo}/extra-fields/{id_grupo}",
+            endpoint=f"/stocks/articles/{segmento_artigo(id_artigo)}/extra-fields/{id_grupo}",
             descricao=f"remover o grupo de campos extra {id_grupo} do artigo '{id_artigo}'",
             confirm=confirm,
             registo_atual=atuais,
@@ -2689,7 +2854,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_marca: str | None = None,
         tipo_artigo: Literal["N", "S", "O"] | None = None,
         ativo: bool | None = None,
-        kit: bool | None = None,
+        conjunto: bool | None = None,
         preco_venda_min: float | None = None,
         preco_venda_max: float | None = None,
         stock_min: float | None = None,
@@ -2721,7 +2886,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_marca: ID da marca, campo "id" de `listar_marcas_artigo`.
             tipo_artigo: "N" normal (com stock), "S" serviço, "O" outro.
             ativo: True só ativos, False só inativos; omitido devolve ambos.
-            kit: True só artigos que são kits; False só os que não são.
+            conjunto: True só artigos marcados como conjunto (campo "is_set");
+                False só os que não são. Não filtra kits: para esses usa
+                `listar_artigos_kit`.
             preco_venda_min: preço de venda mínimo (sem IVA).
             preco_venda_max: preço de venda máximo (sem IVA).
             stock_min: stock total mínimo (todos os armazéns).
@@ -2759,7 +2926,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "brand_id": id_marca,
             "article_type": tipo_artigo,
             "active": ativo,
-            "is_set": kit,
+            "is_set": conjunto,
             "filter[selling_price][gte]": preco_venda_min,
             "filter[selling_price][lte]": preco_venda_max,
             "filter[stock_quantity][gte]": stock_min,
@@ -2809,10 +2976,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             ids_artigo: só regras destes artigos (referências, ex. ["REF-001"]).
             classificacoes: só regras destas classificações de cliente (códigos,
                 ex. ["01"]).
-            atualizado_desde: alteradas a partir de, "AAAA-MM-DD HH:MM:SS".
-            atualizado_ate: alteradas até, "AAAA-MM-DD HH:MM:SS".
-            criado_desde: criadas a partir de, "AAAA-MM-DD HH:MM:SS".
-            criado_ate: criadas até, "AAAA-MM-DD HH:MM:SS".
+            atualizado_desde: alteradas a partir de, "AAAA-MM-DD HH:MM:SS" ou
+                "AAAA-MM-DD" (desde o início desse dia).
+            atualizado_ate: alteradas até, "AAAA-MM-DD HH:MM:SS" ou "AAAA-MM-DD"
+                (até ao fim desse dia).
+            criado_desde: criadas a partir de, no mesmo formato.
+            criado_ate: criadas até, no mesmo formato.
             detalhada: True (omissão) inclui classificação, forma de pagamento,
                 datas de validade ("start_date", "end_date") e tipo de desconto;
                 False devolve só preço e descontos de cada regra.
@@ -2828,15 +2997,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "tem_mais" (sem total).
 
         Erros:
-            422 se uma data não tiver o formato pedido.
+            ValueError se uma data não tiver um dos formatos indicados.
         """
         filtros = {
             "articles[]": ids_artigo or None,
             "classifications[]": classificacoes or None,
-            "updated_at.from": atualizado_desde,
-            "updated_at.to": atualizado_ate,
-            "created_at.from": criado_desde,
-            "created_at.to": criado_ate,
+            "updated_at[from]": _data_hora(atualizado_desde, "atualizado_desde", "00:00:00"),
+            "updated_at[to]": _data_hora(atualizado_ate, "atualizado_ate", "23:59:59"),
+            "created_at[from]": _data_hora(criado_desde, "criado_desde", "00:00:00"),
+            "created_at[to]": _data_hora(criado_ate, "criado_ate", "23:59:59"),
             "limit": limit,
             "page": page,
         }
@@ -2884,7 +3053,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 params["filter[warehouse_id][in]"] = ",".join(str(i) for i in ids_armazem)
         if atualizado_desde is not None:
             params["filter[updated_at][gte]"] = atualizado_desde
-        endpoint = f"/stocks/articles/{id_artigo}/warehouses-stock"
+        endpoint = f"/stocks/articles/{segmento_artigo(id_artigo)}/warehouses-stock"
         try:
             response = await client.get(endpoint, params=params)
         except OfficegestNotFoundError as exc:
@@ -2940,7 +3109,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         dados: dict[str, Any] = {"article_id": id_componente, "quantity": quantidade}
         if unidade is not None:
             dados["unit"] = unidade
-        response = await client.post(f"/stocks/articles/{id_artigo}/kits", json=dados)
+        response = await client.post(f"/stocks/articles/{segmento_artigo(id_artigo)}/kits", json=dados)
         return {"componente": (response or {}).get("data")}
 
     async def remover_componente_kit(
@@ -2981,7 +3150,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return await executar_eliminacao(
             client,
             acao="remover_componente_kit",
-            endpoint=f"/stocks/articles/{id_artigo}/kits/{linha}",
+            endpoint=f"/stocks/articles/{segmento_artigo(id_artigo)}/kits/{linha}",
             descricao=f"remover a linha {linha} do kit '{id_artigo}'",
             confirm=confirm,
             registo_atual=atual,
@@ -2991,7 +3160,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         # A lista é paginada (50 por omissão): pede o máximo para ter todas as linhas.
         try:
             response = await client.get(
-                f"/stocks/articles/{id_artigo}/kits", params={"limit": _MAX_POR_PAGINA}
+                f"/stocks/articles/{segmento_artigo(id_artigo)}/kits", params={"limit": _MAX_POR_PAGINA}
             )
         except OfficegestNotFoundError as exc:
             raise nao_encontrado(
@@ -3011,7 +3180,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     ) -> dict[str, Any]:
         if quantidade <= 0:
             raise ValueError("quantidade tem de ser maior que 0.")
-        endpoint = f"/stocks/articles/{id_artigo}/kits/{operacao}"
+        endpoint = f"/stocks/articles/{segmento_artigo(id_artigo)}/kits/{operacao}"
         componentes_kit: Any = None
         if componentes is None or not confirm:
             componentes_kit = await _componentes_kit(id_artigo)
@@ -3146,8 +3315,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """Cria vários artigos num só pedido (`POST /stocks/articles/bulk/create`),
         com o resultado de cada um (criado ou erro). Por omissão (`confirm=False`)
         só simula; mostra a lista ao utilizador e só depois repete com
-        `confirm=True`. Algumas versões da API recusam qualquer lista com `422
-        "The rule min:1 was not found."`: nesse caso cria os artigos um a um com
+        `confirm=True`. ATENÇÃO: a versão atual da API recusa qualquer lista nesta
+        rota (problema conhecido, a corrigir numa versão futura) e nada é criado;
+        a tool devolve então um erro claro. Até lá cria os artigos um a um com
         `criar_artigo`.
 
         Args:
@@ -3161,7 +3331,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             `confirm=True`: "resultado" com o estado de cada artigo.
 
         Erros:
-            422 se faltarem campos obrigatórios ou a API recusar a lista.
+            422 se faltarem campos obrigatórios ou a API recusar a lista (com a
+            versão atual, sempre).
         """
         _validar_lista_objetos(artigos, "artigos", '[{"id": "REF-001", "description": "..."}]')
         dados = {"articles": artigos}
@@ -3170,7 +3341,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 f"criar {len(artigos)} artigo(s)",
                 "POST", "/stocks/articles/bulk/create", dados, numero_artigos=len(artigos),
             )
-        response = await client.post("/stocks/articles/bulk/create", json=dados)
+        try:
+            response = await client.post("/stocks/articles/bulk/create", json=dados)
+        except OfficegestAPIError as exc:
+            raise _erro_lote_artigos(exc, "criar_artigo") from exc
         return {"resultado": (response or {}).get("data")}
 
     @mcp.tool()
@@ -3180,9 +3354,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     ) -> dict[str, Any]:
         """Altera vários artigos num só pedido (`POST /stocks/articles/bulk/update`),
         com o resultado de cada um. Por omissão (`confirm=False`) só simula; mostra
-        a lista ao utilizador e só depois repete com `confirm=True`. Algumas
-        versões da API recusam qualquer lista com `422 "The rule min:1 was not
-        found."`: nesse caso altera os artigos um a um com `atualizar_artigo`.
+        a lista ao utilizador e só depois repete com `confirm=True`. ATENÇÃO: a
+        versão atual da API recusa qualquer lista nesta rota (problema conhecido, a
+        corrigir numa versão futura) e nada é alterado; a tool devolve então um
+        erro claro. Até lá altera os artigos um a um com `atualizar_artigo`.
 
         Args:
             artigos: lista de {"id" (referência do artigo), campos a alterar com os
@@ -3195,7 +3370,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Erros:
             `ValueError` se um artigo não tiver "id". 422 se um campo for inválido
-            ou a API recusar a lista.
+            ou a API recusar a lista (com a versão atual, sempre).
         """
         _validar_lista_objetos(artigos, "artigos", '[{"id": "REF-001", "selling_price": 12.5}]')
         sem_id = [i for i, artigo in enumerate(artigos) if not artigo.get("id")]
@@ -3209,7 +3384,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 f"alterar {len(artigos)} artigo(s)",
                 "POST", "/stocks/articles/bulk/update", dados, numero_artigos=len(artigos),
             )
-        response = await client.post("/stocks/articles/bulk/update", json=dados)
+        try:
+            response = await client.post("/stocks/articles/bulk/update", json=dados)
+        except OfficegestAPIError as exc:
+            raise _erro_lote_artigos(exc, "atualizar_artigo") from exc
         return {"resultado": (response or {}).get("data")}
 
     @mcp.tool()
@@ -3225,7 +3403,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         simulação ao utilizador e só depois repete com `confirm=True`. A API
         responde com sucesso mesmo quando recusa linhas: vê sempre
         "linhas_recusadas". Linhas iguais juntam-se numa só, com a quantidade
-        somada (a API descartaria a repetição).
+        somada (a API descartaria a repetição). ATENÇÃO: a versão atual da API
+        não regista nenhuma linha (problema conhecido, a corrigir numa versão
+        futura); a tool deteta-o e devolve um erro claro: regista as contagens
+        na aplicação Officegest.
 
         Args:
             id_contagem: ID numérico da contagem, campo "id" de
@@ -3244,7 +3425,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Erros:
             404 se a contagem não existir. 422 "Recount is not open" se estiver
             fechada; 422 se faltar "quantity". `ValueError` se uma linha não tiver
-            "article_id" nem "barcode".
+            "article_id" nem "barcode". Erro da API (problema conhecido) se as
+            linhas não forem registadas.
         """
         _validar_lista_objetos(linhas, "linhas", '[{"article_id": "REF-001", "quantity": 5}]')
         linhas = _linhas_stock(linhas)
@@ -3275,6 +3457,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         resultado = response.get("data", response) if isinstance(response, dict) else {}
         if not isinstance(resultado, dict):
             resultado = {}
+        if _contagem_sem_linhas_lidas(resultado):
+            raise OfficegestAPIError(
+                status_code=200,
+                message=(
+                    "A API respondeu com sucesso mas não registou nenhuma linha: a "
+                    "versão atual não lê a lista de linhas (problema conhecido da "
+                    "API, a corrigir numa versão futura). A contagem ficou igual. "
+                    "Regista as quantidades na aplicação Officegest."
+                ),
+                endpoint=endpoint,
+                body=response,
+            )
         return {
             "linhas_registadas": resultado.get("lines_success", []),
             "linhas_recusadas": resultado.get("lines_error", []),

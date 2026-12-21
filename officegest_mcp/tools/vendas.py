@@ -25,6 +25,7 @@ from ._shared import (
     obter_ou_404,
     registar_tools_eliminacao,
     resolver_numero_documento,
+    segmento_artigo,
     simular_escrita,
     validar_data_iso,
 )
@@ -222,7 +223,7 @@ async def _series_fora_de_stock(client: OfficegestClient, artigo: str, series: l
     for serie in series[:_MAX_ARTIGOS_DIAGNOSTICO]:
         try:
             resposta = await client.get(
-                f"/stocks/articles/{artigo}/serial-numbers", params={"serial_number": str(serie)}
+                f"/stocks/articles/{segmento_artigo(artigo)}/serial-numbers", params={"serial_number": str(serie)}
             )
         except (OfficegestAPIError, ValueError):
             continue
@@ -250,7 +251,7 @@ async def _diagnosticar_erro_linhas(
             continue
         vistos.add(artigo)
         try:
-            dados = (await client.get(f"/stocks/articles/{artigo}")).get("data", {})
+            dados = (await client.get(f"/stocks/articles/{segmento_artigo(artigo)}")).get("data", {})
         except (OfficegestAPIError, ValueError):
             continue
         do_artigo = [
@@ -463,13 +464,101 @@ def _pedidos_de_linhas(
     return linhas
 
 
-def _pede_envio_email(valor: Any) -> bool:
-    """Se o valor de "sendemail" pede envio. A API aceita "1"/"T"/"F";
-    tudo o que não seja claramente "não" conta como envio, porque o email
-    não se desfaz."""
-    if valor is None or valor is False or valor == 0:
+# Cabeçalho de `POST /sales/drafts/{tipo}`: só estes campos chegam ao
+# rascunho (nomes atuais e os antigos que a API ainda converte); os outros
+# perdem-se sem erro, por isso a tool recusa-os.
+_EXTRA_RASCUNHO_VENDA = frozenset({
+    "payment_method", "paymentmethod", "paymenttype", "delivery_mode", "deliverymode",
+    "commission_type", "comissiontype", "campaign_code", "campaigncode",
+    "business_opportunity", "businessopportunity", "current_km", "currentkm",
+    "discount", "discount_2", "discount2", "date", "serie", "currency", "observations",
+    "internal_observations", "address_invoice_id", "address_delivery_id", "address_ent_id",
+    "address_shipping_id", "invoice_address", "invoice_city", "invoice_zipcode",
+    "invoice_country", "delivery_address", "delivery_city", "delivery_zipcode",
+    "delivery_country", "load_address", "load_city", "load_zipcode", "load_country",
+    "plate", "vehicle", "reference", "relation", "entry_store_id", "pwm_process_id",
+    "mms_occurrence", "number_on_supplier", "origin", "id_web", "cash_register",
+    "cashregister", "payment_term", "vendor_code", "vendorcode", "document_number",
+    "documentnumber", "hash_control", "hashcontrol", "num_serie_ext", "serie_ext",
+    "type_serie_ext", "systemdate", "hash",
+})
+# Nas linhas dos rascunhos os descontos 2 a 5 chamam-se "discount_2".."discount_5"
+# (nos documentos finais, "discount2".."discount5"); o outro nome perde-se.
+_DESCONTOS_LINHA_RASCUNHO = {f"discount{n}": f"discount_{n}" for n in range(2, 6)}
+
+
+def _recusar_email_ou_extra_rascunho(
+    enviar_por_email: bool | None, email_destino: str | None, extra: dict[str, Any] | None
+) -> None:
+    """Os rascunhos de venda não são enviados por email pela API, e os campos
+    de cabeçalho fora da lista perdem-se: recusa em vez de fingir que fez."""
+    pede_email = bool(enviar_por_email) or email_destino is not None or any(
+        chave in (extra or {}) for chave in ("sendemail", "email")
+    )
+    if pede_email:
+        raise ValueError(
+            "A API não envia rascunhos de venda por email (o pedido de envio seria "
+            "ignorado). Cria o rascunho sem email; para enviar, emite o documento com "
+            "criar_documento_venda (enviar_por_email), ou envia o link do PDF "
+            "com enviar_email."
+        )
+    cliente = sorted(set(extra or {}) & {"customer_id", "customer_tax_id", "customertaxid"})
+    if cliente:
+        raise ValueError(
+            f"extra tem {cliente}, que substituiria o cliente: indica-o só em id_cliente."
+        )
+    ignoradas = sorted(set(extra or {}) - _EXTRA_RASCUNHO_VENDA)
+    if ignoradas:
+        raise ValueError(
+            f"extra tem {ignoradas}, que a API não guarda num rascunho de venda (perdia-se "
+            "sem erro). Exemplos aceites: observations, internal_observations, date, serie, "
+            "discount, discount_2, payment_method, delivery_mode, reference, relation, "
+            "plate, address_invoice_id, address_delivery_id."
+        )
+
+
+def _descontos_linha_rascunho(linhas: list[Any]) -> list[Any]:
+    """Converte "discount2".."discount5" das linhas nos nomes dos rascunhos
+    ("discount_2".."discount_5"); recusa os dois nomes com valores diferentes."""
+    resultado: list[Any] = []
+    for indice, linha in enumerate(linhas):
+        if isinstance(linha, dict) and any(k in linha for k in _DESCONTOS_LINHA_RASCUNHO):
+            linha = dict(linha)
+            for antigo, atual in _DESCONTOS_LINHA_RASCUNHO.items():
+                if antigo not in linha:
+                    continue
+                valor = linha.pop(antigo)
+                if atual in linha and _numero(linha[atual]) != _numero(valor):
+                    raise ValueError(
+                        f"linhas[{indice}]: '{antigo}' e '{atual}' têm valores diferentes; "
+                        f"indica só '{atual}'."
+                    )
+                linha.setdefault(atual, valor)
+        resultado.append(linha)
+    return resultado
+
+
+# Páginas de 250 que `listar_recibos` lê de um cliente para filtrar estado e
+# datas do lado do MCP (10 000 recibos).
+_MAX_PAGINAS_RECIBOS_CLIENTE = 40
+
+
+def _recibo_corresponde(
+    recibo: dict[str, Any],
+    id_cliente: int,
+    estado: str | None,
+    data_inicio: str | None,
+    data_fim: str | None,
+) -> bool:
+    """Se o recibo é do cliente e cumpre o estado e as datas pedidos."""
+    if not isinstance(recibo, dict) or str(recibo.get("customer_id")) != str(id_cliente):
         return False
-    return str(valor).strip().upper() not in {"", "F", "0", "FALSE", "N", "NAO", "NÃO"}
+    if estado and str(recibo.get("state") or "").strip().upper() != estado.strip().upper():
+        return False
+    data = str(recibo.get("date") or "")[:10]
+    if data_inicio and data < data_inicio:
+        return False
+    return not (data_fim and data > data_fim)
 
 
 def _recusar_linhas_repetidas(pedidos: list[dict[str, Any]]) -> None:
@@ -552,7 +641,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             info = precos[str(novas[i].get("idarticle"))]
             novas[i]["sellingprice"] = info.get("price")
             descontos = info.get("discounts") or []
-            if not any(k in novas[i] for k in _CHAVES_DESCONTO):
+            if not any(k in novas[i] for k in (*_CHAVES_DESCONTO, *_DESCONTOS_LINHA_RASCUNHO.values())):
                 for chave, valor in zip(_CHAVES_DESCONTO, descontos, strict=False):
                     if valor:
                         novas[i][chave] = valor
@@ -601,9 +690,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         mais_recentes_primeiro: bool = False,
         limit: int | None = None,
         cursor: str | None = None,
+        alterado_desde: str | None = None,
+        vencimento_desde: str | None = None,
+        vencimento_ate: str | None = None,
     ) -> dict[str, Any]:
         """Lista documentos de venda de UM tipo, com filtro por cliente,
-        estado, número legível, série, datas, matrícula ou referência (`GET
+        estado, número legível, série, datas, vencimento, data de alteração,
+        matrícula ou referência (`GET
         /sales/documents/{tipo}`). Para todos os tipos de uma vez, usa
         `relatorio_documentos_venda`; para os últimos N dias,
         `relatorio_documentos_venda_recentes`; para a conta corrente de um
@@ -630,6 +723,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             mais_recentes_primeiro: `True` ordena por data descendente.
             limit: máximo de resultados por página (omissão 50, máximo 250).
             cursor: "cursor_seguinte" da página anterior; omite na primeira.
+            alterado_desde: só documentos alterados nesta data ou depois
+                ("updated_at"), "AAAA-MM-DD"; útil para sincronizar.
+            vencimento_desde: vencimento ("due_date") nesta data ou depois,
+                "AAAA-MM-DD".
+            vencimento_ate: vencimento nesta data ou antes, "AAAA-MM-DD";
+                com `estado`, ajuda a achar documentos vencidos.
 
         Returns:
             Objeto com "documentos": lista de {"number", "document_number",
@@ -646,6 +745,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             validar_data_iso(data_inicio, "data_inicio")
         if data_fim is not None:
             validar_data_iso(data_fim, "data_fim")
+        for valor, nome in (
+            (alterado_desde, "alterado_desde"),
+            (vencimento_desde, "vencimento_desde"),
+            (vencimento_ate, "vencimento_ate"),
+        ):
+            if valor is not None:
+                validar_data_iso(valor, nome)
         filtros = {
             "customer_id": id_cliente,
             "state": estado,
@@ -656,6 +762,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "filter[date][lte]": data_fim,
             "plate": matricula,
             "filter[relation][ct]": referencia,
+            "filter[updated_at][gte]": alterado_desde,
+            "filter[due_date][gte]": vencimento_desde,
+            "filter[due_date][lte]": vencimento_ate,
             "sort": "-date" if mais_recentes_primeiro else None,
             "limit": limit,
             "cursor": cursor,
@@ -684,8 +793,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         e linhas (`GET /sales/documents/{tipo}/{numero}`) — e, a pedido, o
         link do PDF. É aqui que se vê o estado atual ("state") e o
         "linenumber" de cada linha, usado em `criar_nota_credito` e
-        `clonar_documento_venda`. Para enviar o documento por email, usa
-        `enviar_documento_venda_email`.
+        `clonar_documento_venda`. Para enviar o documento por email, pede o
+        link do PDF e usa `enviar_email`.
 
         Args:
             tipo: código do tipo de documento (ex. "FT").
@@ -1468,19 +1577,17 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         enviar_por_email: bool | None = None,
         email_destino: str | None = None,
         extra: dict[str, Any] | None = None,
-        confirm: bool = False,
     ) -> dict[str, Any]:
         """Cria um rascunho de documento de venda (`POST
         /sales/drafts/{tipo}`) — sem efeito fiscal nem número de série
-        oficial, e eliminável com `eliminar_rascunho_venda`. Para emitir o
-        documento final, usa `criar_documento_venda`. Aceita tipos que
-        podem estar bloqueados como documento final (ex. "FP",
-        pró-forma); ver `listar_tipos_rascunho_venda`.
+        oficial, e eliminável com `eliminar_rascunho_venda`. Cria logo, sem
+        simulação. Para emitir o documento final, usa
+        `criar_documento_venda`. Aceita tipos que podem estar bloqueados
+        como documento final (ex. "FP", pró-forma); ver
+        `listar_tipos_rascunho_venda`.
 
-        Sem envio de email, cria logo. Com envio de email
-        (`enviar_por_email=True` ou "sendemail" em `extra`), por omissão
-        só simula: o email não se desfaz, por isso passa `confirm=True`
-        depois de mostrar a simulação ao utilizador.
+        A API não envia rascunhos por email: pedir o envio dá erro, e nada
+        é criado.
 
         As linhas seguem tal como vêm, mesmo as repetidas (nos rascunhos de
         venda a API mantém-nas). Preços negativos são recusados. Os rascunhos
@@ -1495,60 +1602,49 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             tipo: código do tipo de rascunho (ver
                 `listar_tipos_rascunho_venda`).
             id_cliente: ID interno do cliente (ver `procurar_clientes`).
-            linhas: mesmo formato de `criar_documento_venda`, ex.
-                [{"idarticle": "REF-001", "quantity": 2}]; sem
-                "sellingprice", usa o preço deste cliente (sem IVA). Por
-                linha aceita também "store" (armazém), "lote", "plate"
-                (matrícula) e "cod_centrocusto" (centro de custo).
-            enviar_por_email: `True` pede ao Officegest que envie o
-                rascunho por email logo após a criação — envio real e
-                irreversível; exige `confirm=True`.
-            email_destino: destinatário do email (422 se o formato for
-                inválido).
-            extra: campos opcionais do cabeçalho (ex. {"observations":
-                "..."}).
-            confirm: só conta quando há envio de email: `False` (omissão)
-                simula; `True` cria o rascunho e envia o email.
+            linhas: ex. [{"idarticle": "REF-001", "quantity": 2}]; sem
+                "sellingprice", usa o preço e os descontos deste cliente
+                (sem IVA). Descontos: "discount" e "discount_2" a
+                "discount_5" ("discount2" a "discount5" também servem). Por
+                linha aceita ainda "vatid", "re", "store" (armazém), "lote",
+                "plate", "cod_centrocusto" e "extradescription".
+            enviar_por_email: não suportado nos rascunhos: `True` dá erro.
+                Para enviar, emite com `criar_documento_venda`.
+            email_destino: não suportado nos rascunhos (dá erro).
+            extra: campos do cabeçalho (ex. {"observations": "...",
+                "internal_observations": "...", "date": "AAAA-MM-DD",
+                "serie": "...", "discount": 5}); um campo que a API não
+                guarda é recusado.
 
         Returns:
             Objeto com "numero_rascunho" (o `numero` para
             `obter_rascunho_venda`/`eliminar_rascunho_venda`), "rascunho"
-            (cabeçalho completo, já com as moradas do cliente),
-            e "linhas". Simulação (email sem `confirm`): "simulacao",
-            "aviso", "pedido", "precos_preenchidos".
+            (cabeçalho completo, já com as moradas do cliente), "linhas" e
+            "precos_preenchidos" (linhas a que a tool juntou o preço do
+            cliente).
 
         Erros:
-            422 se faltar um campo obrigatório em `linhas` ou o email for
-            inválido; `ValueError` se uma "quantity" ou um preço for
-            negativo ou não numérico.
+            422 se faltar um campo obrigatório em `linhas`; `ValueError` se
+            uma "quantity" ou um preço for negativo ou não numérico, se for
+            pedido email ou se `extra` tiver um campo que a API não guarda.
         """
+        _recusar_email_ou_extra_rascunho(enviar_por_email, email_destino, extra)
         linhas = _preparar_series_isencao(_linhas_nomes_internos(linhas), "vat_exemption_code")
         _validar_linhas_venda(linhas)
         linhas, precos_preenchidos = await _preencher_precos(id_cliente, linhas)
         dados: dict[str, Any] = {
             "idcustomer": id_cliente,
-            "lines": linhas,
+            "lines": _descontos_linha_rascunho(linhas),
         }
-        if enviar_por_email is not None:
-            dados["sendemail"] = "T" if enviar_por_email else "F"
-        if email_destino is not None:
-            dados["email"] = email_destino
         mesclar_extra(dados, extra)
 
-        endpoint = f"/sales/drafts/{tipo}"
-        if _pede_envio_email(dados.get("sendemail")) and not confirm:
-            return simular_escrita(
-                f"criar um rascunho '{tipo}' para o cliente {id_cliente} e enviá-lo por email",
-                "POST", endpoint, dados,
-                precos_preenchidos=precos_preenchidos,
-            )
-
-        response = await client.post(endpoint, json=dados)
+        response = await client.post(f"/sales/drafts/{tipo}", json=dados)
         data = response.get("data", {})
         return {
             "numero_rascunho": data.get("number"),
             "rascunho": data,
             "linhas": data.get("lines"),
+            "precos_preenchidos": precos_preenchidos,
         }
 
     @mcp.tool()
@@ -1672,6 +1768,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         pagou, usa `obter_recibo`; para a conta corrente de um cliente,
         `listar_historico_documentos_cliente`.
 
+        A API não junta o filtro por cliente a outros filtros: com
+        `id_cliente` e estado ou datas, a tool lê os recibos do cliente
+        (até 10 000) e filtra-os ela própria ("filtro_local": true).
+
         Args:
             tipo: código do tipo de recibo (ver `listar_tipos_recibo`;
                 normalmente "R").
@@ -1679,14 +1779,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             estado: código de estado (ex. "ABR", "ANU" anulado).
             data_inicio: data mínima do recibo, "AAAA-MM-DD".
             data_fim: data máxima do recibo, "AAAA-MM-DD".
-            limit: máximo de resultados por página.
+            limit: máximo de resultados por página (até 250).
             page: número da página, a partir de 1.
 
         Returns:
             Objeto com "recibos": lista de {"number" (o `numero` para
             `obter_recibo`/`anular_recibo`), "document_number", "serie",
             "customer_id", "total", "paid_value", "state", "date"};
-            "pagina", "por_pagina", "tem_mais".
+            "pagina", "por_pagina", "tem_mais", "filtro_local" e
+            "aviso_filtro_local" (texto se a leitura ficou incompleta).
 
         Erros:
             `ValueError` se uma data não for "AAAA-MM-DD" válida.
@@ -1695,6 +1796,44 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             validar_data_iso(data_inicio, "data_inicio")
         if data_fim is not None:
             validar_data_iso(data_fim, "data_fim")
+        endpoint = f"/sales/receipts/{tipo}"
+
+        if id_cliente is not None and (estado or data_inicio or data_fim):
+            # O filtro por cliente só funciona sozinho: lê os recibos do
+            # cliente e aplica estado e datas aqui.
+            recibos: list[dict[str, Any]] = []
+            pagina_api, incompleto = 1, False
+            while True:
+                resposta = await client.get(
+                    endpoint,
+                    params={"customer_id": id_cliente, "limit": 250, "page": pagina_api},
+                )
+                recibos.extend(r for r in resposta.get("data") or [] if isinstance(r, dict))
+                if not (resposta.get("meta") or {}).get("has_more"):
+                    break
+                if pagina_api >= _MAX_PAGINAS_RECIBOS_CLIENTE:
+                    incompleto = True
+                    break
+                pagina_api += 1
+            selecionados = [
+                r for r in recibos
+                if _recibo_corresponde(r, id_cliente, estado, data_inicio, data_fim)
+            ]
+            por_pagina = min(limit or 50, 250)
+            pagina = page or 1
+            inicio = (pagina - 1) * por_pagina
+            return {
+                "recibos": selecionados[inicio:inicio + por_pagina],
+                "pagina": pagina,
+                "por_pagina": por_pagina,
+                "tem_mais": len(selecionados) > inicio + por_pagina,
+                "filtro_local": True,
+                "aviso_filtro_local": (
+                    f"Só foram lidos os primeiros {len(recibos)} recibos do cliente; "
+                    "pode haver mais que correspondam."
+                ) if incompleto else None,
+            }
+
         filtros = {
             "customer_id": id_cliente,
             "filter[state][eq]": estado,
@@ -1705,13 +1844,19 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         }
         params = {k: v for k, v in filtros.items() if v is not None}
 
-        response = await client.get(f"/sales/receipts/{tipo}", params=params)
+        response = await client.get(endpoint, params=params)
         meta = response.get("meta", {})
+        recibos = response.get("data") or []
+        if id_cliente is not None:
+            # Defesa: nunca devolver recibos de outro cliente.
+            recibos = [r for r in recibos if _recibo_corresponde(r, id_cliente, None, None, None)]
         return {
-            "recibos": response.get("data", []),
+            "recibos": recibos,
             "pagina": meta.get("current_page"),
             "por_pagina": meta.get("per_page"),
             "tem_mais": meta.get("has_more"),
+            "filtro_local": False,
+            "aviso_filtro_local": None,
         }
 
     @mcp.tool()
@@ -1720,8 +1865,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     ) -> dict[str, Any]:
         """Obtém um recibo completo, incluindo os documentos que pagou
         (`GET /sales/receipts/{tipo}/{numero}`), e, a pedido, o link do PDF.
-        Para o enviar por email, usa `enviar_documento_venda_email` com
-        `recibo=True`.
+        Para o enviar por email, pede o link do PDF e usa
+        `enviar_email`.
 
         Args:
             tipo: código do tipo de recibo (ex. "R").
@@ -2471,17 +2616,19 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         tipo: str,
         linhas: list[dict[str, Any]],
         id_cliente: int | None = None,
+        modo: Literal["rascunho", "documento"] = "rascunho",
         extra: dict[str, Any] | None = None,
         confirm: bool = False,
     ) -> dict[str, Any]:
-        """Cria um documento de venda (ou rascunho, conforme a configuração da
-        empresa) só com os campos mínimos (`POST /sales/docs-drafts-lite`): o tipo
-        de documento e a série saem do `tipo` simplificado e dos parâmetros da
-        empresa. Pode emitir um documento fiscal real, por isso por omissão
-        (`confirm=False`) só simula. Para a emissão normal, com preços do cliente e
-        estimativa de total, usa `criar_documento_venda`. Nas empresas sem esta
-        correspondência configurada a API responde 422 "Unresolved document type
-        for dtype".
+        """Cria um rascunho ou um documento de venda final só com os campos
+        mínimos (`POST /sales/docs-drafts-lite`): o tipo de documento e a série
+        saem do `tipo` simplificado e dos parâmetros da empresa. `modo` escolhe
+        o que se cria (por omissão, rascunho, como na API). Por omissão
+        (`confirm=False`) só simula; o modo "documento" emite um documento
+        fiscal real. Sem preço numa linha, a API usa o do cliente. Para a
+        emissão normal, com estimativa de total, usa `criar_documento_venda`.
+        Nas empresas sem esta correspondência configurada a API responde 422
+        "Unresolved document type for dtype".
 
         Args:
             tipo: código simplificado ("dtype" de
@@ -2491,34 +2638,60 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 [{"idarticle": "REF-001", "quantity": 2}].
             id_cliente: ID interno do cliente (de `procurar_clientes`); omitido, a
                 API usa o cliente por omissão da empresa.
-            extra: outros campos do corpo da API.
-            confirm: False (omissão) só simula; True cria o documento a sério.
+            modo: "rascunho" (omissão) cria um rascunho; "documento" emite o
+                documento final (campo "type" da API).
+            extra: só {"document": {...}}, com campos do cabeçalho com os nomes
+                da API (ex. {"document": {"observations": "..."}}); outros campos
+                são recusados.
+            confirm: False (omissão) só simula; True cria a sério.
 
         Returns:
             Simulação: "simulacao", "aviso", "payload_que_seria_enviado". Com
-            `confirm=True`: "documento" (resposta da API).
+            `confirm=True`: "documento" (resposta da API: "type" diz se ficou
+            rascunho ou documento, e "number").
 
         Erros:
             422 se faltar o tipo ou uma linha sem "idarticle", ou se o tipo não
             tiver correspondência configurada. `ValueError` se uma quantidade ou
-            preço for negativo.
+            preço for negativo, ou se `extra` tiver campos que a API não guarda.
         """
         linhas = _linhas_nomes_internos(linhas)
         _validar_linhas_venda(linhas)
-        dados: dict[str, Any] = {"dtype": tipo, "lines": linhas}
-        if id_cliente is not None:
-            dados["document"] = {"idcustomer": str(id_cliente)}
-        mesclar_extra(dados, extra)
-        if not confirm:
-            return _resposta_simulacao(
-                f"criar um documento de venda simplificado '{tipo}'", dados
+        ignorados = sorted(set(extra or {}) - {"document"})
+        if ignorados:
+            raise ValueError(
+                f"extra tem {ignorados}, que a API não guarda nesta rota (perdia-se sem "
+                'erro). Para escolher rascunho ou documento usa `modo`; campos do '
+                'cabeçalho vão em extra={"document": {...}}.'
             )
+        cabecalho = dict((extra or {}).get("document") or {})
+        if id_cliente is not None:
+            if "idcustomer" in cabecalho:
+                raise ValueError(
+                    'extra["document"] tem "idcustomer": indica o cliente só em id_cliente.'
+                )
+            cabecalho["idcustomer"] = str(id_cliente)
+        dados: dict[str, Any] = {
+            "dtype": tipo,
+            "type": "document" if modo == "documento" else "draft",
+            "lines": linhas,
+        }
+        if cabecalho:
+            dados["document"] = cabecalho
+        if not confirm:
+            o_que = "emitir um documento de venda final" if modo == "documento" else (
+                "criar um rascunho de venda"
+            )
+            return _resposta_simulacao(f"{o_que} simplificado '{tipo}'", dados)
         response = await client.post("/sales/docs-drafts-lite", json=dados)
         data = (response or {}).get("data")
         audit.registar(
             "criar_documento_venda_simplificado",
             utilizador_id=await client.ensure_user_id(),
-            detalhe={"tipo": tipo, "id_cliente": id_cliente, "numero_linhas": len(linhas)},
+            detalhe={
+                "tipo": tipo, "modo": modo, "id_cliente": id_cliente,
+                "numero_linhas": len(linhas),
+            },
         )
         return {"documento": data}
 

@@ -95,6 +95,10 @@ def _params_linhas_venda(
     artigos: list[str] | None,
     so_conta_corrente: bool,
     incluir_anulados: bool,
+    serie: str | None = None,
+    id_comercial: int | None = None,
+    id_colaborador: int | None = None,
+    nif_cliente: str | None = None,
 ) -> dict[str, Any]:
     """Filtros comuns às linhas e aos grupos de "Artigos por documento"
     (`familias` já em códigos)."""
@@ -109,6 +113,10 @@ def _params_linhas_venda(
         end_date=data_fim,
         customer_id=id_cliente,
         plate=matricula,
+        serie=serie,
+        vendor_code=id_comercial,
+        employee_code=id_colaborador,
+        customer_tax_id=nif_cliente,
     )
     if tipo_documento is not None:
         params["filter[type_saft]"] = tipo_documento
@@ -543,6 +551,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         detalhado: bool = False,
         limit: int | None = None,
         page: int | None = None,
+        serie: str | None = None,
+        id_comercial: int | None = None,
+        id_colaborador: int | None = None,
+        nif_cliente: str | None = None,
     ) -> dict[str, Any]:
         """Linhas de artigo vendidas num período — uma por linha de documento,
         com documento, cliente, artigo, quantidade e total sem IVA (`GET
@@ -580,6 +592,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 os principais, para caberem mais linhas na resposta.
             limit: linhas por página (100 por omissão, até 250).
             page: número da página, a partir de 1.
+            serie: só documentos desta série (código, ex. "2026").
+            id_comercial: só documentos deste comercial/vendedor (código, ver
+                `procurar_comerciais`).
+            id_colaborador: só documentos emitidos por este colaborador (ver
+                `procurar_colaboradores`).
+            nif_cliente: só documentos com este NIF de faturação.
 
         Returns:
             {"linhas": [{"document_type", "document_number", "date",
@@ -601,6 +619,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             artigos=artigos,
             so_conta_corrente=so_conta_corrente,
             incluir_anulados=incluir_anulados,
+            serie=serie,
+            id_comercial=id_comercial,
+            id_colaborador=id_colaborador,
+            nif_cliente=nif_cliente,
         )
         if numero_documento is not None:
             params["document_number"] = numero_documento
@@ -652,6 +674,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         ordenar_por: Literal["total", "quantidade"] = "total",
         limit: int | None = None,
         page: int | None = None,
+        serie: str | None = None,
+        id_comercial: int | None = None,
+        id_colaborador: int | None = None,
+        nif_cliente: str | None = None,
     ) -> dict[str, Any]:
         """Quantidade, valor sem IVA, IVA e total das vendas de um período por
         grupo: loja, série, estado, família, cliente, marca, vendedor,
@@ -701,6 +727,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 para o menor.
             limit: grupos por página (50 por omissão, até 250).
             page: número da página, a partir de 1.
+            serie: só documentos desta série (código, ex. "2026").
+            id_comercial: só documentos deste comercial/vendedor (código, ver
+                `procurar_comerciais`).
+            id_colaborador: só documentos emitidos por este colaborador (ver
+                `procurar_colaboradores`).
+            nif_cliente: só documentos com este NIF de faturação.
 
         Returns:
             {"grupos": [{"name" (código e nome do grupo, ex. "3 - Bosch";
@@ -724,6 +756,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             artigos=None,
             so_conta_corrente=so_conta_corrente,
             incluir_anulados=incluir_anulados,
+            serie=serie,
+            id_comercial=id_comercial,
+            id_colaborador=id_colaborador,
+            nif_cliente=nif_cliente,
         )
         params["group_by"] = agrupar_por
         codigos = await agregados.artigos_a_filtrar(client, artigos, marca, tipo_artigo)

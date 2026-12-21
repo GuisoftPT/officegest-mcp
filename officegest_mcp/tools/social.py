@@ -29,6 +29,19 @@ def _sem_nulos(**valores: Any) -> dict[str, Any]:
     return {k: v for k, v in valores.items() if v is not None}
 
 
+def _e_privada(ocorrencia: Any) -> bool:
+    """Marca "private" da ocorrência; na dúvida (valor desconhecido), conta
+    como privada para nunca a mostrar num pedido de "só não privadas"."""
+    if not isinstance(ocorrencia, dict):
+        return True
+    valor = ocorrencia.get("private")
+    if valor is None or valor is False:
+        return False
+    if valor is True:
+        return True
+    return str(valor).strip().upper() not in {"F", "N", "0", "FALSE", ""}
+
+
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def listar_relatorios_social() -> dict[str, Any]:
@@ -71,8 +84,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 `procurar_colaboradores`).
             data_inicio: só ocorrências nesta data ou depois, "AAAA-MM-DD".
             data_fim: só ocorrências nesta data ou antes, "AAAA-MM-DD".
-            privadas: true só as privadas; false só as não privadas; omitido
-                = todas.
+            privadas: true só as privadas; false só as não privadas (as
+                privadas nunca são devolvidas, mesmo que a API as envie);
+                omitido = todas.
             limit: resultados por página (omissão 50, máximo 250).
             page: número da página, a partir de 1.
 
@@ -92,14 +106,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             employee_id=id_colaborador,
             from_date=data_inicio,
             to_date=data_fim,
-            private=None if privadas is None else int(privadas),
+            # "true"/"false" em texto: a API ignora private=0 e devolveria
+            # também as privadas; "false" filtra pelas não privadas.
+            private=None if privadas is None else ("true" if privadas else "false"),
             limit=limit,
             page=page,
         )
         response = await client.get("/reports/social/incidents", params=params)
         meta = response.get("meta") or {}
+        ocorrencias = response.get("data") or []
+        if privadas is not None:
+            # Segunda barreira: dados de saúde; nunca deixar passar uma
+            # ocorrência do tipo contrário ao pedido.
+            ocorrencias = [o for o in ocorrencias if _e_privada(o) == privadas]
         return {
-            "ocorrencias": response.get("data") or [],
+            "ocorrencias": ocorrencias,
             "pagina": meta.get("current_page"),
             "por_pagina": meta.get("per_page"),
             "tem_mais": meta.get("has_more"),

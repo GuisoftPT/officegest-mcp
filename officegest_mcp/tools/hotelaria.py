@@ -206,8 +206,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "occupancy.detail_id" de `listar_estado_hotelaria(vista=
                 "quartos")` ou "booking_detail_id" da vista "servicos"), não o
                 código da reserva.
-            observacao: texto completo da nova observação; "" apaga-a. Não é
-                cortado.
+            observacao: texto completo da nova observação, não vazio (a API
+                recusa texto vazio ou só com espaços, por isso a nota não se
+                apaga por aqui). Não é cortado.
 
         Returns:
             {"linha_reserva": linha com a observação que passou a ter}.
@@ -215,6 +216,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Erros:
             404 se a linha de reserva não existir.
         """
+        if not observacao.strip():
+            raise ValueError(
+                "observacao não pode ser vazia: a API não aceita texto vazio e "
+                "não há forma de apagar a observação por aqui. Indica o novo "
+                "texto completo."
+            )
         response = await client.patch(
             f"/hotel/status/booking-lines/{id_linha_reserva}", json={"notes": observacao}
         )

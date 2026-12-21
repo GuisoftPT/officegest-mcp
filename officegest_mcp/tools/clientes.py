@@ -31,6 +31,28 @@ _CAMPOS_FIXOS_CONTACTO = (
     "social", "description", "address_id", "entity_type", "entity_id",
 )
 
+# Campos que `POST`/`PATCH /entities/customers/{id}/addresses` guardam; os
+# outros (ex. "contact", que só existe nas moradas de fornecedor e prospect)
+# perdem-se sem erro, por isso a tool recusa-os.
+_CAMPOS_MORADA_CLIENTE = frozenset({
+    "description", "address", "city", "postal_code", "country_code", "phone",
+    "fax", "mobile_phone", "address_web_id", "sync_flag", "tax_id",
+})
+
+
+def _recusar_campos_morada(extra: dict[str, Any] | None) -> None:
+    ignorados = sorted(set(extra or {}) - _CAMPOS_MORADA_CLIENTE)
+    if ignorados:
+        dica = (
+            " A pessoa de contacto não se guarda na morada de um cliente: usa "
+            "criar_contacto_cliente."
+            if "contact" in ignorados else ""
+        )
+        raise ValueError(
+            f"extra tem {ignorados}, que a API não guarda numa morada de cliente "
+            f"(perdia-se sem erro). Campos aceites: {sorted(_CAMPOS_MORADA_CLIENTE)}.{dica}"
+        )
+
 
 def _dados_contacto(
     tipo: str,
@@ -615,13 +637,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             pais: código de país ("country_code" de `listar_tabela_apoio(tabela="paises")`);
                 omissão "PT".
             extra: campos opcionais com nomes da API: "phone",
-                "mobile_phone", "contact", "tax_id".
+                "mobile_phone", "fax", "tax_id" (outros são recusados).
 
         Returns:
             A morada criada, com o "id" atribuído.
 
         Erros:
-            422 se faltar um campo obrigatório.
+            422 se faltar um campo obrigatório; ValueError se `extra` tiver
+            um campo que a API não guarda numa morada de cliente.
         """
         dados: dict[str, Any] = {
             "description": descricao,
@@ -630,6 +653,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "city": cidade,
             "country_code": pais,
         }
+        _recusar_campos_morada(extra)
         mesclar_extra(dados, extra)
 
         response = await client.post(f"/entities/customers/{id_cliente}/addresses", json=dados)
@@ -651,14 +675,17 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_morada: ID da morada ("id" de `listar_moradas_cliente`).
             extra: campos a alterar, com nomes da API: "description",
                 "address", "postal_code", "city", "country_code",
-                "phone", "mobile_phone", "contact", "tax_id".
+                "phone", "mobile_phone", "fax", "tax_id" (outros são
+                recusados).
 
         Returns:
             A morada completa já atualizada.
 
         Erros:
-            404 se não existir o cliente ou a morada.
+            404 se não existir o cliente ou a morada; ValueError se `extra`
+            tiver um campo que a API não guarda numa morada de cliente.
         """
+        _recusar_campos_morada(extra)
         try:
             response = await client.patch(
                 f"/entities/customers/{id_cliente}/addresses/{id_morada}", json=extra

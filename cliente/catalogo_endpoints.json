@@ -5919,16 +5919,24 @@
  },
  "GET /workshop/interventions/suggestions": {
   "area": "Oficina — Ordens de Serviço",
-  "descricao": "Subconjunto sugerido do catálogo de intervenções, mais curto que o catálogo completo.",
-  "explicacao": "Devolve um subconjunto sugerido do catálogo de intervenções, mais curto do que o catálogo completo, com base em critérios de pesquisa. O formato de cada item é o mesmo de GET /workshop/interventions. Para o catálogo inteiro use essa rota.",
+  "descricao": "Intervenções do catálogo ativas para a receção de viaturas.",
+  "explicacao": "Lista as intervenções do catálogo ativas para a receção de viaturas; este âmbito aplica-se sempre. is_active é o estado da própria intervenção e não é filtrado aqui: uma intervenção inativa mas ativa para a receção também aparece. O formato de cada item é o mesmo de GET /workshop/interventions; para o catálogo inteiro use essa rota.",
   "obrigatorios": [],
   "filtros": [
    {
-    "nome": "description",
-    "descricao": "Texto de pesquisa na descrição da intervenção."
+    "nome": "filter[description][ct]",
+    "descricao": "Texto contido na descrição (também sw, ew ou eq)."
+   },
+   {
+    "nome": "limit",
+    "descricao": "Número de itens por página."
+   },
+   {
+    "nome": "page",
+    "descricao": "Número da página."
    }
   ],
-  "exemplo": null
+  "exemplo": "GET /workshop/interventions/suggestions?filter[description][ct]=travões"
  },
  "GET /workshop/interventions/{id}": {
   "area": "Oficina — Ordens de Serviço",
@@ -6516,13 +6524,37 @@
  },
  "GET /workshop/schedules": {
   "area": "Oficina — agenda e mecânicos",
-  "descricao": "Agenda da oficina: eventos com data e hora separadas e, quando existe, ligação à Ordem de Serviço (\"os_num\").",
-  "explicacao": "Devolve a agenda da oficina: eventos com data e hora separadas (start_date, start_time, end_date, end_time) e, quando existe, ligação à Ordem de Serviço em os_num. A rota não filtra por data nem faz pesquisa, apenas pagina, pelo que o filtro por datas tem de ser feito no lado do cliente.",
+  "descricao": "Agenda da oficina: marcações de clientes com data e hora separadas e, quando existe, a Ordem de Serviço ligada.",
+  "explicacao": "Devolve as marcações da agenda da oficina ligadas a clientes: data e hora separadas (start_date, start_time, end_date, end_time), estado de realização (is_accomplished, T/F) e, quando existe, a Ordem de Serviço ligada (service_order). Sem filter[start_date], a lista começa às 00:00 de ontem; para consultar o histórico, indique filter[start_date]. filter[start_date] e filter[end_date] limitam o período, ambos inclusive.",
   "obrigatorios": [],
   "filtros": [
    {
+    "nome": "filter[start_date]",
+    "descricao": "Só marcações que começam nesta data ou depois (AAAA-MM-DD; sem hora conta como 00:00:00). Omissão: ontem."
+   },
+   {
+    "nome": "filter[end_date]",
+    "descricao": "Só marcações que terminam nesta data ou antes (AAAA-MM-DD; sem hora conta como 23:59:59)."
+   },
+   {
+    "nome": "filter[customer_id]",
+    "descricao": "ID do cliente."
+   },
+   {
+    "nome": "filter[plate]",
+    "descricao": "Matrícula exata, como está gravada (00-AA-00)."
+   },
+   {
+    "nome": "filter[service_order]",
+    "descricao": "Número interno da Ordem de Serviço."
+   },
+   {
+    "nome": "filter[is_accomplished]",
+    "descricao": "T só realizadas, F só por realizar."
+   },
+   {
     "nome": "order",
-    "descricao": "Campo de ordenação."
+    "descricao": "Campo de ordenação (por exemplo start_date)."
    },
    {
     "nome": "sorder",
@@ -6537,7 +6569,7 @@
     "descricao": "Número da página."
    }
   ],
-  "exemplo": null
+  "exemplo": "GET /workshop/schedules?filter[start_date]=2026-12-01&filter[end_date]=2026-12-31"
  },
  "GET /workshop/service-order-statuses": {
   "area": "Oficina — Ordens de Serviço",

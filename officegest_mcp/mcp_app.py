@@ -98,7 +98,8 @@ _CRIACAO_SERVICO_EXTERNO = ToolAnnotations(
 # ERP, mas cada leitura gasta o serviço de OCR da empresa. `obter_definicoes_drive360` lê com um `PATCH` de
 # corpo vazio (a API não tem `GET`), por isso fica fora do modo só-leitura.
 # `gerar_codigo_barras_artigo` substitui o código atual com `aplicar=True` e
-# `criar_campanha_preco` substitui a campanha do mesmo tipo.
+# `criar_campanha_preco` substitui a regra com a mesma classificação e condição
+# de pagamento.
 # `listar_documentos_guia_wmso` só lê, mas com um `POST` (filtros no corpo).
 ANOTACOES_POR_TOOL: dict[str, ToolAnnotations] = {
     "ativar_grupo_tools": _LEITURA,

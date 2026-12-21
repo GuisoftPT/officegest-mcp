@@ -85,7 +85,7 @@ async def codigos_familias(client: OfficegestClient, familias: list[str] | None)
     if not familias:
         return None
     opcoes = [f for f in await _lista_completa(client, "/stocks/families", {"limit": 250}) if isinstance(f, dict)]
-    return [str(_escolher(f, opcoes, "família", "listar_familias_artigo")["id"]) for f in familias]
+    return [str(_escolher(f, opcoes, "família", "listar_familias")["id"]) for f in familias]
 
 
 async def id_marca(client: OfficegestClient, marca: str) -> int:
@@ -93,8 +93,17 @@ async def id_marca(client: OfficegestClient, marca: str) -> int:
     texto = marca.strip()
     if texto.isdigit():
         return int(texto)
-    response = await client.get("/stocks/brands")
-    opcoes = [m for m in (response.get("data", []) if isinstance(response, dict) else []) if isinstance(m, dict)]
+    # Pesquisa pelo nome (todas as páginas); se a pesquisa não devolver nada,
+    # percorre a lista completa antes de concluir que a marca não existe.
+    opcoes = [
+        m for m in await _lista_completa(client, "/stocks/brands", {"search": texto, "limit": 250})
+        if isinstance(m, dict)
+    ]
+    if not opcoes:
+        opcoes = [
+            m for m in await _lista_completa(client, "/stocks/brands", {"limit": 250})
+            if isinstance(m, dict)
+        ]
     return int(_escolher(texto, opcoes, "marca", "listar_marcas_artigo")["id"])
 
 

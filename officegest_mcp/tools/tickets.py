@@ -61,6 +61,51 @@ def _normalizar_enderecos(
     return resultado
 
 
+_TODOS_OPERADORES = frozenset(
+    {"eq", "neq", "gt", "gte", "lt", "lte", "like", "ct", "nlike", "sw", "ew", "in", "nin"}
+)
+_OPERADORES_PRAZO = frozenset({"eq", "gte", "lte"})
+
+# Filtros que a API aplica em `GET /tickets` / `POST /tickets/list`, com os
+# operadores aceites. Os outros campos (ex. status_id, priority_id,
+# topic_id, subject) não filtram: a API recusa-os ou devolve tudo.
+_FILTROS_TICKETS: dict[str, frozenset[str]] = {
+    "user_id": _TODOS_OPERADORES,
+    "user_type": _TODOS_OPERADORES,
+    "dept_id": _TODOS_OPERADORES,
+    "assignee_id": _TODOS_OPERADORES,
+    "subscription_id": _TODOS_OPERADORES,
+    "status_type": frozenset({"eq"}),
+    "created_at": _TODOS_OPERADORES,
+    "sla_first_reply_due_at": _OPERADORES_PRAZO,
+    "sla_resolution_due_at": _OPERADORES_PRAZO,
+    "sla_next_update_due_at": _OPERADORES_PRAZO,
+}
+
+
+def _validar_extra_tickets(extra: dict[str, Any] | None) -> None:
+    """Recusa em `extra` campos ou operadores que a listagem de tickets não
+    aplica, em vez de deixar a pesquisa devolver tickets não filtrados."""
+    if not extra:
+        return
+    aceites = ", ".join(sorted(_FILTROS_TICKETS))
+    for campo, valor in extra.items():
+        if campo not in _FILTROS_TICKETS:
+            raise ValueError(
+                f"listar_tickets não filtra por {campo!r}: a API só aceita "
+                f"{aceites} (para o estado, usa tipo_estado; para IDs, "
+                "ids_tickets). Para outros campos (ex. prioridade, assunto), "
+                "lista e filtra os resultados."
+            )
+        if isinstance(valor, dict):
+            invalidos = sorted(set(valor) - _FILTROS_TICKETS[campo])
+            if invalidos:
+                raise ValueError(
+                    f"extra[{campo!r}]: operador(es) {invalidos} não aceite(s); "
+                    f"usa {sorted(_FILTROS_TICKETS[campo])}."
+                )
+
+
 def _achatar_filtros(filtros: dict[str, Any]) -> dict[str, Any]:
     """{"user_id": {"eq": 5}} → {"filter[user_id][eq]": 5} (formato de query)."""
     params: dict[str, Any] = {}
@@ -131,8 +176,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "-created_at", "sla_resolution_due_at").
             limit: resultados por página (omissão 50, máximo 250).
             page: número da página, a partir de 1.
-            extra: outros filtros por campo e operador (eq, neq, gt, gte,
-                lt, lte, like, in, nin), ex. `{"assignee_id": {"neq": 5}}`.
+            extra: outros filtros por campo e operador, ex.
+                `{"assignee_id": {"neq": 5}}`. Só estes campos filtram:
+                user_id, user_type, dept_id, assignee_id, subscription_id,
+                created_at, sla_first_reply_due_at, sla_resolution_due_at,
+                sla_next_update_due_at (estes 3 só eq/gte/lte). Outros (ex.
+                status_id, priority_id, subject) são recusados.
 
         Returns:
             "tickets": lista com "id" (ID interno), "number" (número
@@ -173,6 +222,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             filtros["sla_resolution_due_at"] = {"lte": prazo_resolucao_ate}
         if prazo_atualizacao_ate is not None:
             filtros["sla_next_update_due_at"] = {"lte": prazo_atualizacao_ate}
+        _validar_extra_tickets(extra)
         mesclar_extra(filtros, extra)
 
         ids = list(ids_tickets or [])

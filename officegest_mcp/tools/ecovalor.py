@@ -31,7 +31,7 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 
 from ..client import OfficegestClient
-from ._shared import validar_data_iso
+from ._shared import segmento_artigo, validar_data_iso
 
 _ROTAS_TOTAIS = {
     "artigo": "/evm/articles",
@@ -286,7 +286,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         params: dict[str, Any] = {}
         _paginacao(params, page, limit)
         response = await client.get(
-            f"/evm/articles/{id_artigo}/{_VISTAS_ARTIGO[vista]}", params=params
+            f"/evm/articles/{segmento_artigo(id_artigo)}/{_VISTAS_ARTIGO[vista]}", params=params
         )
         meta = response.get("meta", {})
         return {
@@ -350,8 +350,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     @mcp.tool()
     async def relatorio_cliente_ecovalor(
         id_cliente: int,
-        data_inicio: str | None = None,
-        data_fim: str | None = None,
+        data_inicio: str,
+        data_fim: str,
         ids_armazem: list[int] | None = None,
         ids_artigo: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -366,8 +366,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
         Args:
             id_cliente: ID interno do cliente, de `procurar_clientes`.
-            data_inicio: primeira data incluída, "AAAA-MM-DD".
-            data_fim: última data incluída, "AAAA-MM-DD".
+            data_inicio: primeira data incluída, "AAAA-MM-DD"
+                (obrigatória).
+            data_fim: última data incluída, "AAAA-MM-DD" (obrigatória; igual
+                ou posterior a `data_inicio`).
             ids_armazem: só estes armazéns (IDs de `listar_armazens`), ex.
                 [1, 2].
             ids_artigo: só estes artigos (referências de `procurar_artigos`),
@@ -380,7 +382,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             403 sem o módulo Ecovalor ou sem permissão. 404 se o cliente não
             existir.
         """
+        if not data_inicio or not data_fim:
+            raise ValueError(
+                "O relatório de ecovalor exige data_inicio e data_fim "
+                "(\"AAAA-MM-DD\")."
+            )
         params = _filtros(ids_armazem, ids_artigo, None, data_inicio, data_fim)
+        if data_fim < data_inicio:
+            raise ValueError("data_fim tem de ser igual ou posterior a data_inicio.")
         response = await client.request(
             "GET", f"/evm/customers/{id_cliente}/report", params=params
         )

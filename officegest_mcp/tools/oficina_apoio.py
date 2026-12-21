@@ -275,6 +275,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         pesquisa: str | None = None,
         limit: int | None = None,
         page: int | None = None,
+        data_sinistro_inicio: str | None = None,
+        data_sinistro_fim: str | None = None,
     ) -> dict[str, Any]:
         """Lista sinistros de seguradora tratados pela oficina, com
         estado, viatura e cliente (`GET /workshop/claims`). Para o
@@ -295,6 +297,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             pesquisa: texto livre a procurar.
             limit: máximo de resultados por página; omissão 15.
             page: número da página, a partir de 1.
+            data_sinistro_inicio: só sinistros com data do sinistro
+                ("claim_date") nesta data ou depois, "AAAA-MM-DD".
+            data_sinistro_fim: só sinistros com data do sinistro até esta
+                data (inclusive), "AAAA-MM-DD".
 
         Returns:
             "sinistros": lista de {"id" (ID interno, para
@@ -303,20 +309,25 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "claim_date", "expected_entry_date", "closed_at"}. "pagina",
             "por_pagina", "tem_mais".
         """
-        response = await client.get(
-            "/workshop/claims",
-            params=_sem_nulos(
-                status_id=id_estado,
-                plate=matricula,
-                customer_id=id_cliente,
-                insurer_id=id_seguradora,
-                warehouse_id=id_armazem,
-                process_number=numero_processo,
-                search=pesquisa,
-                limit=limit,
-                page=page,
-            ),
+        params = _sem_nulos(
+            status_id=id_estado,
+            plate=matricula,
+            customer_id=id_cliente,
+            insurer_id=id_seguradora,
+            warehouse_id=id_armazem,
+            process_number=numero_processo,
+            search=pesquisa,
+            limit=limit,
+            page=page,
         )
+        for valor, nome, chave in (
+            (data_sinistro_inicio, "data_sinistro_inicio", "filter[claim_date][gte]"),
+            (data_sinistro_fim, "data_sinistro_fim", "filter[claim_date][lte]"),
+        ):
+            if valor is not None:
+                validar_data_iso(valor, nome)
+                params[chave] = valor
+        response = await client.get("/workshop/claims", params=params)
         return {"sinistros": response.get("data", []), **_paginacao(response.get("meta", {}))}
 
     @mcp.tool()

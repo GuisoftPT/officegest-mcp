@@ -36,14 +36,7 @@ from mcp.server.fastmcp import FastMCP
 
 from ..client import OfficegestClient
 from ..errors import OfficegestNotFoundError
-from ._shared import mesclar_extra, simular_escrita
-
-
-def _segmento_base64(valor: str) -> str:
-    """Codifica `valor` em base64 para o caminho; devolve o valor original se
-    a codificação tiver `/` (mudaria o caminho)."""
-    codificado = base64.b64encode(valor.encode("utf-8")).decode("ascii")
-    return valor if "/" in codificado else codificado
+from ._shared import mesclar_extra, segmento_artigo, simular_escrita
 
 
 def _paginacao(response: Any) -> dict[str, Any]:
@@ -117,7 +110,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Erros:
             404 se não houver artigo com esse código ou código de barras.
         """
-        endpoint = f"/wmso/articles/{_segmento_base64(id_artigo)}"
+        endpoint = f"/wmso/articles/{segmento_artigo(id_artigo)}"
         params = {"warehouse_id": armazem_id} if armazem_id is not None else None
         response = await client.get(endpoint, params=params)
         artigo = _dados(response)

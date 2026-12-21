@@ -396,7 +396,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     # tabela → (rota, nome do filtro de texto, filtros extra aceites {parâmetro da tool: parâmetro da API})
     tabelas_apoio: dict[str, tuple[str, str | None, dict[str, str]]] = {
         "paises": ("/tables/countries", "name", {"codigo": "country_code"}),
-        "taxas_iva": ("/tables/vats", "description", {"pesquisa": "search"}),
+        "taxas_iva": (
+            "/tables/vats",
+            "description",
+            {"pesquisa": "search", "codigo": "saft_tax_code", "tipo_imposto": "tax_type"},
+        ),
         "condicoes_pagamento": ("/tables/payment-methods", "description", {"pesquisa": "search"}),
         "modos_pagamento": (
             "/tables/payment-modes", "description", {"ativo": "is_active", "pesquisa": "search"}
@@ -407,7 +411,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         "concelhos": ("/tables/counties", "name", {"id_pai": "district_id"}),
         "departamentos": ("/tables/departments", "name", {"pesquisa": "search"}),
         "razoes_isencao_iva": (
-            "/tables/exemption-reasons", "description", {"ativo": "is_active", "pesquisa": "search"}
+            "/tables/exemption-reasons",
+            "description",
+            {"ativo": "is_active", "pesquisa": "search", "codigo": "saft_code"},
         ),
         "grupos_permissao": ("/tables/privileges", None, {}),
         "classificacoes_entidade": ("/tables/classifications", "description", {"pesquisa": "search"}),
@@ -456,6 +462,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_pai: int | None = None,
         limit: int | None = None,
         page: int | None = None,
+        tipo_imposto: str | None = None,
     ) -> dict[str, Any]:
         """Lista uma tabela de apoio do Officegest, para obter o código ou ID a
         usar noutras tools (`GET /tables/...`). Tabelas:
@@ -485,14 +492,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             pesquisa: texto a procurar (parcial) no nome/descrição. Não se
                 aplica a paises, distritos, concelhos, zonas, grupos_permissao
                 nem intervalos_tempo.
-            codigo: só paises (código exato, ex. "ESP") e setores_armazem
-                (código de barras).
+            codigo: código exato. paises: código do país (ex. "ESP");
+                setores_armazem: código de barras; taxas_iva: código SAF-T
+                da taxa ("NOR", "INT", "RED", "ISE", "OUT");
+                razoes_isencao_iva: código SAF-T do motivo (ex. "M07").
             ativo: só modos_pagamento, razoes_isencao_iva, setores_armazem e
                 classificacoes_ordem_servico.
             id_pai: só concelhos (ID do distrito) e setores_armazem (ID do
                 armazém, de `listar_armazens`).
             limit: máximo de resultados por página (omissão da API: 15).
             page: número da página, a partir de 1.
+            tipo_imposto: só taxas_iva: tipo de imposto exato (campo
+                "tax_type", ex. "IVA").
 
         Returns:
             "tabela", "itens" (lista de registos da tabela, com "id"/código e
@@ -509,7 +520,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 raise ValueError(f"A tabela '{tabela}' não aceita o filtro 'texto'.")
             params[campo_texto] = texto
         for nome, valor in (
-            ("pesquisa", pesquisa), ("codigo", codigo), ("ativo", ativo), ("id_pai", id_pai)
+            ("pesquisa", pesquisa),
+            ("codigo", codigo),
+            ("ativo", ativo),
+            ("id_pai", id_pai),
+            ("tipo_imposto", tipo_imposto),
         ):
             if valor is None:
                 continue

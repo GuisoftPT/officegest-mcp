@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 import base64
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 
 from ..client import OfficegestClient
-from ._shared import simular_escrita
+from ._shared import simular_escrita, validar_data_iso
 
 
 def _sem_link_se_privado(anexo: Any) -> Any:
@@ -33,6 +33,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         incluir_privados: bool | None = None,
         limit: int | None = None,
         page: int | None = None,
+        descricao: str | None = None,
+        tipo_ficheiro: str | None = None,
+        origem: Literal["email", "ftp", "upload"] | None = None,
+        criado_desde: str | None = None,
+        criado_ate: str | None = None,
     ) -> dict[str, Any]:
         """Lista os anexos gerais (ficheiros, imagens, documentos) do
         Officegest, opcionalmente só os ligados a uma entidade ou artigo
@@ -59,6 +64,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 API só devolve os públicos.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
+            descricao: só anexos cuja descrição contém este texto.
+            tipo_ficheiro: só anexos cujo tipo MIME contém este texto (ex.
+                "pdf", "image/").
+            origem: como o anexo chegou: "email", "ftp" ou "upload".
+            criado_desde: só anexos registados nesta data ou depois,
+                "AAAA-MM-DD".
+            criado_ate: só anexos registados nesta data ou antes,
+                "AAAA-MM-DD".
 
         Returns:
             "anexos": lista de {"id" (ID interno do anexo, para
@@ -91,6 +104,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["limit"] = limit
         if page is not None:
             params["page"] = page
+        if descricao is not None:
+            params["filter[description][ct]"] = descricao
+        if tipo_ficheiro is not None:
+            params["filter[file_type][ct]"] = tipo_ficheiro
+        if origem is not None:
+            params["origin"] = origem
+        if criado_desde is not None:
+            validar_data_iso(criado_desde, "criado_desde")
+            params["filter[created_at][gte]"] = criado_desde
+        if criado_ate is not None:
+            validar_data_iso(criado_ate, "criado_ate")
+            params["filter[created_at][lte]"] = criado_ate
 
         response = await client.get("/attachments", params=params)
         meta = response.get("meta", {})

@@ -138,7 +138,7 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 | `consultar_precos_cliente` | leitura | Preço final que um cliente paga por um ou mais artigos, já com as tabelas de preço e descontos atribuídos a esse cliente (`GET /stocks/pricesbycustomer/{cliente}`). |
 | `consultar_stock` | leitura | Quantidade em stock de UM artigo, total e por armazém (só IDs de armazém, sem nomes), com quantidades encomendadas (`GET /stocks/quantities/search`). |
 | `criar_artigo` | escrita | Cria um artigo novo (`POST /stocks/articles`). |
-| `criar_campanha_preco` | escrita | Cria OU edita uma campanha de preço de um artigo (`POST /stocks/prices-table`): é um upsert pela combinação artigo + `tipo`. |
+| `criar_campanha_preco` | escrita | Cria OU substitui uma regra de preço (campanha) de um artigo (`POST /stocks/prices-table`). |
 | `criar_complementar_artigo` | escrita | Associa um artigo como complementar (venda adicional sugerida) de outro artigo (`POST /stocks/articles/{id}/complementaries`). |
 | `criar_desmontagem_kit` | escrita | Desmonta unidades de um kit nos seus componentes (`POST /stocks/articles/{id}/kits/decompose`): uma saída de stock do kit e uma entrada por armazém de componente, numa só transação. |
 | `criar_familia` | escrita | Cria uma família de artigos, o 1.º nível da hierarquia (`POST /stocks/families`). |
@@ -160,14 +160,14 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 | `listar_armazens` | leitura | Lista os armazéns ou, com `id_armazem`, as localizações (prateleiras/zonas) dentro de um armazém (`GET /tables/warehouses`). |
 | `listar_artigos` | leitura | Lista o catálogo de artigos com filtros por preço de venda, stock, marca, família, tipo, estado ou data de alteração (`GET /stocks/articles`). |
 | `listar_artigos_kit` | leitura | Pesquisa no catálogo os artigos que SÃO kits (artigo "pai" de um kit de venda) (`GET /stocks/articles/kits`). |
-| `listar_campanhas_preco_artigo` | leitura | Lista as campanhas/regras de preço especiais de um artigo: preços fixos ou descontos sobre o preço base (`GET /stocks/articles/{id}/prices-table`). |
+| `listar_campanhas_preco_artigo` | leitura | Lista as campanhas/regras de preço especiais de um artigo: preços fixos ou descontos sobre o preço base, gerais ou por classificação de cliente e condição de pagamento (`GET /stocks/articles/{id}/prices-table`). |
 | `listar_campos_extra_artigo` | leitura | Grupos de campos extra de um artigo e o valor de cada campo (`GET /stocks/articles/{id}/extra-fields`). |
 | `listar_complementares_artigo` | leitura | Lista os artigos complementares de um artigo, sugeridos como venda adicional (`GET /stocks/articles/{id}/complementaries`). |
 | `listar_composicao_artigo` | leitura | Lista os conjuntos (sets) em que um artigo entra como componente (`GET /stocks/articles/{id}/sets`). |
 | `listar_contagens_stock` | leitura | Lista as contagens de inventário (contagens físicas de stock num armazém) e o seu estado, com filtro por armazém, estado, datas e âmbito (`GET /stocks/recounts`). |
 | `listar_equivalentes_artigo` | leitura | Lista os artigos equivalentes/substitutos de um artigo (`GET /stocks/articles/{id}/equivalents`). |
 | `listar_familias` | leitura | Lista as famílias de artigos, o 1.º nível da hierarquia família > subfamília > sub-subfamília (`GET /stocks/families`). |
-| `listar_fornecedores_artigo` | leitura | Lista os fornecedores associados a um artigo, útil para comparar preços de compra (`GET /stocks/articles/{id}/suppliers`). |
+| `listar_fornecedores_artigo` | leitura | Lista os fornecedores associados a um artigo, com a referência do artigo em cada fornecedor e o preço de compra (`GET /stocks/articles/{id}/suppliers`). |
 | `listar_kits_artigo` | leitura | Lista os componentes de um kit de venda (`GET /stocks/articles/{id}/kits`): que artigos o formam e em que quantidade. |
 | `listar_lotes_artigo` | leitura | Lista os lotes de um artigo (`GET /stocks/articles/{id}/lots`); só se aplica a artigos com `use_lots: true` (ver `obter_artigo`). |
 | `listar_marcas_artigo` | leitura | Lista as marcas de artigos (`GET /stocks/brands`). |
@@ -237,13 +237,13 @@ Documentos de venda, recibos, rascunhos, anulações e relatórios de vendas, ma
 | `atualizar_estado_documento_venda` | escrita | Muda o estado de um documento de venda, ex. |
 | `clonar_documento_venda` | escrita | Emite um documento de venda NOVO e independente com as linhas (e descontos) de um existente, opcionalmente noutra série, tipo ou cliente (`POST /sales/documents/{tipo}`) — ex. |
 | `criar_documento_venda` | escrita | Emite um documento de venda final — fatura, orçamento, encomenda, guia, etc. |
-| `criar_documento_venda_simplificado` | escrita | Cria um documento de venda (ou rascunho, conforme a configuração da empresa) só com os campos mínimos (`POST /sales/docs-drafts-lite`): o tipo de documento e a série saem do `tipo` simplificado e dos parâmetros da empresa. |
+| `criar_documento_venda_simplificado` | escrita | Cria um rascunho ou um documento de venda final só com os campos mínimos (`POST /sales/docs-drafts-lite`): o tipo de documento e a série saem do `tipo` simplificado e dos parâmetros da empresa. |
 | `criar_nota_credito` | escrita | Emite uma Nota de Crédito sobre um documento de venda existente, no todo ou em parte (`POST /sales/documents/{tipo_nota_credito}`): lê o original e constrói por ti as referências `number_ori`/ `type_ori`/`line_ori` de cada linha. |
 | `criar_rascunho_venda` | escrita | Cria um rascunho de documento de venda (`POST /sales/drafts/{tipo}`) — sem efeito fiscal nem número de série oficial, e eliminável com `eliminar_rascunho_venda`. |
 | `criar_recibo` | escrita | Regista o pagamento de um ou mais documentos de venda emitindo um recibo (`POST /sales/receipts/{tipo}`). |
 | `eliminar_rascunho_venda` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE um rascunho de venda (`DELETE /sales/drafts/{tipo}/{numero}`). |
 | `enviar_documento_transporte_at` | escrita | Comunica um documento de transporte (guia) à Autoridade Tributária (`POST /sales/documents/{tipo}/{numero}/at-stock-movement`); a API valida antes se o documento pode ser comunicado. |
-| `listar_documentos_venda` | leitura | Lista documentos de venda de UM tipo, com filtro por cliente, estado, número legível, série, datas, matrícula ou referência (`GET /sales/documents/{tipo}`). |
+| `listar_documentos_venda` | leitura | Lista documentos de venda de UM tipo, com filtro por cliente, estado, número legível, série, datas, vencimento, data de alteração, matrícula ou referência (`GET /sales/documents/{tipo}`). |
 | `listar_lancamentos_diretos` | leitura | Lista os lançamentos diretos de conta corrente de clientes, documentos "DCC" ou "DCF" (`GET /sales/direct-entry/{tipo}`), com total, valor pago e valor pendente. |
 | `listar_linhas_validacao_documento` | leitura | Lista as linhas de um documento de venda com a quantidade faturada, já validada e pendente de picking/expedição (`GET /sales/document-validations/{numero}/lines`). |
 | `listar_pagamentos_pendentes` | leitura | Lista os documentos de venda por liquidar (faturas, notas de crédito/débito) com o saldo pendente somado por moeda (`GET /sales/pending-payment`). |
@@ -387,7 +387,7 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `listar_intervencoes_ordem_servico` | leitura | Intervenções atribuídas a uma Ordem de Serviço (OS), por ordem de linha (`GET /workshop/service-orders/{numero}/interventions`), sem descrição nem indicação de executada. |
 | `listar_leituras_matricula_camara` | leitura | Leituras de matrícula feitas por câmaras na entrada da oficina, com a informação da viatura (`GET /workshop/camera-plates`). |
 | `listar_linhas_extra_ordem_servico` | leitura | Linhas extra de faturação (artigos/serviços) de uma Ordem de Serviço (OS), com mais detalhe por linha do que o campo "extra_lines" de `obter_ordem_servico` (`GET /workshop/service-orders/{numero}/extra-lines`). |
-| `listar_marcacoes_oficina` | leitura | Recomendada para "que marcações de oficina temos entre estas datas?": todas as marcações da agenda da oficina (de todos os colaboradores) num intervalo de datas ou por pesquisa, ex. |
+| `listar_marcacoes_oficina` | leitura | Recomendada para "que marcações de oficina temos entre estas datas?": todas as marcações da agenda da oficina (de todos os colaboradores) num intervalo de datas, por pesquisa, por Ordem de Serviço ou por viatura (`GET /workshop/appointments`); filtra também por mecânico, departamento e armazém. |
 | `listar_marcas_viatura` | leitura | Marcas de viatura configuradas (ex. |
 | `listar_mecanicos` | leitura | Lista os mecânicos da oficina — colaboradores ativos marcados como mecânicos, sem estado de ocupação (`GET /workshop/mechanics`). |
 | `listar_modelos_viatura` | leitura | Modelos de viatura configurados, opcionalmente de uma só marca (`GET /workshop/models`). |
@@ -401,7 +401,7 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `listar_proximos_estados_ordem_servico` | leitura | Estados para onde uma Ordem de Serviço (OS) pode transitar a partir do seu estado atual (`GET /workshop/service-orders/{numero}/next-statuses`). |
 | `listar_rececoes_entregas_oficina` | leitura | Receções e entregas de viaturas num intervalo de datas, ligadas à Ordem de Serviço, com intervenções pendentes/executadas (`GET /workshop/appointments/receptions-deliveries`). |
 | `listar_sinistros` | leitura | Lista sinistros de seguradora tratados pela oficina, com estado, viatura e cliente (`GET /workshop/claims`). |
-| `listar_sugestoes_intervencao` | leitura | Subconjunto sugerido do catálogo de intervenções, mais curto que o catálogo completo (`GET /workshop/interventions/suggestions`). |
+| `listar_sugestoes_intervencao` | leitura | Intervenções do catálogo ativas para a receção de viaturas — a lista curta proposta ao rececionar (`GET /workshop/interventions/suggestions`). |
 | `listar_tempos_ordem_servico` | leitura | Registos de tempo (picagens) dos mecânicos numa Ordem de Serviço (OS) (`GET /workshop/service-orders/{numero}/times`). |
 | `listar_versoes_viatura` | leitura | Versões/motorizações de viatura configuradas (ex. |
 | `obter_alertas_cliente` | leitura | Alertas de oficina das viaturas de um cliente: inspeções, óleo e pneus a precisar de atenção (`GET /workshop/alerts/{id_cliente}`). |
@@ -423,7 +423,7 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `obter_tempo_alocado_oficina` | leitura | Capacidade e tempo já marcado na oficina para os próximos 5 dias úteis a partir de `inicio`, por departamento ou para um mecânico (`GET /workshop/appointments/allocated-time`): responde a "temos espaço para marcar esta semana?". |
 | `obter_versao_viatura` | leitura | Detalhe de uma versão/motorização de viatura (`GET /workshop/versions/{id}`). |
 | `obter_viatura` | leitura | Detalhe de uma viatura pela matrícula, incluindo proprietário e cliente de faturação (`GET /workshop/vehicles/{matricula}`). |
-| `procurar_viaturas` | leitura | Pesquisa viaturas registadas na oficina por matrícula, marca, proprietário, cliente de faturação ou data da próxima inspeção (`GET /workshop/vehicles`). |
+| `procurar_viaturas` | leitura | Pesquisa viaturas registadas na oficina por matrícula (inteira ou parte), nº de quadro (VIN), descrição, marca, modelo, combustível, proprietário, cliente de faturação, data da próxima inspeção ou data de registo (`GET /workshop/vehicles`). |
 | `reabrir_intervencao_ordem_servico` | escrita | Volta a pôr como não concluída uma intervenção de uma Ordem de Serviço (OS) (`PATCH /workshop/service-orders/{numero}/interventions/{sequencia}/uncomplete`). |
 | `relatorio_alertas_carta_conducao` | leitura | Condutores cuja carta ADR expira até daqui a N dias, incluindo já expiradas (sem limite inferior) (`GET /workshop/reports/driver-licence-alerts`). |
 | `relatorio_alertas_inspecao` | leitura | Viaturas cuja próxima inspeção periódica cai entre hoje e daqui a N dias (`GET /workshop/reports/inspection-alerts`). |

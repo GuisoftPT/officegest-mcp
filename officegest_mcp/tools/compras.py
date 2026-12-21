@@ -67,6 +67,52 @@ _NOMES_LINHA_COMPRA = {
 }
 
 
+# Campos de cabeçalho que `POST /purchases/documents/{tipo}` e `POST
+# /purchases/drafts/{tipo}` guardam; os restantes perdem-se sem erro, por isso
+# a tool recusa-os em vez de dizer que os gravou.
+_EXTRA_DOCUMENTO_COMPRA = frozenset({
+    "date", "discount", "discount2", "paymentmethod", "currency", "observations",
+    "campaigncode", "businessopportunity", "teccom_status", "relation",
+    "address_invoice_id", "address_delivery_id", "address_ent_id",
+})
+_EXTRA_RASCUNHO_COMPRA = frozenset({
+    "serie", "date", "discount", "discount2", "paymentmethod", "currency",
+    "deliverymode", "observations", "vehicle",
+})
+# Nomes que o agente pode tentar e que a API ainda não conhece nestas rotas.
+_SUGESTOES_EXTRA_COMPRA = {
+    "payment_method": "paymentmethod",
+    "number_on_supplier": "numero_documento_fornecedor",
+    "numberonsupplier": "numero_documento_fornecedor",
+    "supplier_id": "id_fornecedor",
+}
+
+
+def _recusar_extra_ignorado(
+    extra: dict[str, Any] | None, aceites: frozenset[str], onde: str
+) -> None:
+    """Recusa chaves de `extra` que a API descartaria em silêncio."""
+    ignoradas = sorted(set(extra or {}) - aceites)
+    if not ignoradas:
+        return
+    dicas = [
+        f"'{chave}' → {_SUGESTOES_EXTRA_COMPRA[chave]}"
+        for chave in ignoradas if chave in _SUGESTOES_EXTRA_COMPRA
+    ]
+    mensagem = (
+        f"extra tem {ignoradas}, que a API não guarda {onde} (perdia-se sem erro). "
+        f"Campos aceites: {sorted(aceites)}."
+    )
+    if "serie" in ignoradas and "serie" not in aceites:
+        mensagem += (
+            " A série de um documento de compra não se escolhe pela API: fica a "
+            "série por omissão do tipo."
+        )
+    if dicas:
+        mensagem += " Usa: " + "; ".join(dicas) + "."
+    raise ValueError(mensagem)
+
+
 def _como_numero(valor: Decimal) -> int | float:
     return int(valor) if valor == valor.to_integral_value() else float(valor)
 
@@ -169,11 +215,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 `re` (motivo de isenção, de `listar_tabela_apoio`),
                 `serialnumbers`, `lote`, `number_ori`/`type_ori`/`line_ori`
                 (ver acima).
-            extra: campos opcionais adicionais do cabeçalho do documento,
-                com os nomes da API. Para a data do documento (a do
-                fornecedor), `{"date": "AAAA-MM-DD"}`: sem ela, o documento
-                fica com a data de hoje. Noutro formato, o pedido dá 201 mas
-                o documento não aparece em `relatorio_documentos_compra`.
+            extra: campos do cabeçalho: "date" (do fornecedor,
+                "AAAA-MM-DD"; sem ela fica a de hoje, e noutro formato o
+                documento não aparece em `relatorio_documentos_compra`),
+                "discount", "discount2", "paymentmethod", "currency",
+                "observations", "relation", "address_invoice_id",
+                "address_delivery_id", "address_ent_id", "campaigncode",
+                "businessopportunity", "teccom_status". A série não se
+                escolhe (fica a do tipo); outros campos são recusados.
             confirm: `False` (omissão) só simula; `True` cria o documento.
 
         Returns:
@@ -185,9 +234,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Erros:
             422 se faltar um campo em `linhas` (ERROR_SERIALNUMBER/ERROR_LOTE:
             séries ou lote) ou o `tipo` não for criável. ValueError se uma
-            quantidade ou preço não for número ou as séries não baterem com a
-            quantidade.
+            quantidade ou preço não for número, as séries não baterem com a
+            quantidade ou `extra` tiver campos que a API não guarda.
         """
+        _recusar_extra_ignorado(extra, _EXTRA_DOCUMENTO_COMPRA, "num documento de compra")
         linhas_envio, repetidas = _preparar_linhas(linhas)
         dados: dict[str, Any] = {
             "idcustomer": id_fornecedor,
@@ -244,10 +294,14 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             numero_documento_fornecedor: número do documento tal como
                 emitido pelo fornecedor. Obrigatório.
             linhas: lista de linhas, cada uma com `idarticle`, `quantity`
-                e `sellingprice` (preço unitário sem IVA), e os mesmos
-                campos opcionais de `criar_documento_compra` (descontos,
-                `vatid`, `re`, `serialnumbers`, `lote`).
-            extra: campos opcionais adicionais, com os nomes da API.
+                e `sellingprice` (preço unitário sem IVA). Opcionais:
+                `discount` a `discount5` (%), `vatid`, `re`, `lote`,
+                `extradescription`, `number_ori`/`type_ori`/`line_ori`. Os
+                números de série não ficam no rascunho.
+            extra: campos opcionais do cabeçalho; a API só aceita "serie",
+                "date" ("AAAA-MM-DD"), "discount", "discount2",
+                "paymentmethod", "currency", "deliverymode", "observations"
+                e "vehicle"; outros campos são recusados.
             confirm: `False` (omissão) só simula; `True` cria o rascunho.
 
         Returns:
@@ -260,12 +314,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Erros:
             422 se faltar um campo obrigatório, ou se `tipo` não for
             válido. ValueError se uma quantidade ou um preço não for um
-            número.
+            número, ou se `extra` tiver campos que a API não guarda.
         """
+        _recusar_extra_ignorado(extra, _EXTRA_RASCUNHO_COMPRA, "num rascunho de compra")
         linhas_envio, repetidas = _preparar_linhas(linhas)
+        # Nos rascunhos o número do fornecedor chama-se "number_on_supplier"
+        # (nos documentos é "numberonsupplier"); outro nome perde-se sem erro.
         dados: dict[str, Any] = {
             "idsupplier": id_fornecedor,
-            "numberonsupplier": numero_documento_fornecedor,
+            "number_on_supplier": numero_documento_fornecedor,
             "lines": linhas_envio,
         }
         mesclar_extra(dados, extra)

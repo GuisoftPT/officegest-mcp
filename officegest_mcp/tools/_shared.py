@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import datetime
 import itertools
 import json
@@ -317,6 +318,21 @@ def ordenacao_por_vencimento(
 # Cada rota da API aceita só um deles (compras e vendas: "serialnumbers" e
 # "lote"; movimentos de stock: "serial" e "lot") e ignora os outros sem
 # erro, por isso as tools convertem para o nome da rota.
+def segmento_artigo(codigo: Any) -> str:
+    """Código de artigo pronto para o caminho de `/stocks/articles/{article}`,
+    `/wmso/articles/{article}` e afins: em base64.
+
+    A API descodifica este segmento quando ele é base64 válido; um código
+    enviado em claro que por acaso o seja ("REF1", "A001", "CAFE") seria
+    descodificado para outro valor e dava 404 (ou, numa escrita, outro
+    artigo). Em base64 chega sempre intacto. Se a codificação tiver `/`
+    (mudaria o caminho; só com "?" no código), segue em claro.
+    """
+    texto = str(codigo)
+    codificado = base64.b64encode(texto.encode("utf-8")).decode("ascii")
+    return texto if "/" in codificado else codificado
+
+
 NOMES_SERIES_LINHA = ("serialnumbers", "serial_numbers", "serial", "numeros_serie")
 NOMES_LOTE_LINHA = ("lote", "lot", "lot_id")
 

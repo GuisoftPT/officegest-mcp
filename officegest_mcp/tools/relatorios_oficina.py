@@ -355,6 +355,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
     async def relatorio_objetivos_mao_obra_por_colaborador(
         data_inicio: str | None = None,
         data_fim: str | None = None,
+        ids_colaboradores: list[int] | None = None,
+        limit: int | None = None,
+        page: int | None = None,
     ) -> dict[str, Any]:
         """Horas de Ordens de Serviço e de tarefas de mecânico por
         colaborador e por mês, face ao objetivo mensal de horas de
@@ -365,30 +368,49 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Só aparecem pares colaborador/mês com objetivo positivo e horas
         picadas em OS; sem objetivos configurados, devolve lista vazia. Um
         intervalo que cobre só parte de um mês compara horas parciais
-        com o objetivo mensal completo.
+        com o objetivo mensal completo. Pagina: com "tem_mais" `True`, pede
+        a página seguinte antes de tirar conclusões sobre a equipa toda.
 
         Args:
             data_inicio: data mínima de picagem, "AAAA-MM-DD". Com as
                 datas omitidas, usa o mês corrente.
             data_fim: data máxima de picagem, "AAAA-MM-DD".
+            ids_colaboradores: só estes colaboradores ("employee_id"; ver
+                `listar_mecanicos`).
+            limit: linhas colaborador/mês por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
 
         Returns:
             {"objetivos": [{"employee_id", "employee_name", "year", "month",
             "osv_hours" (horas picadas em OS), "task_hours" (horas de tarefas
             de mecânico), "total_hours" (soma das duas), "objective_hours"
             (objetivo do mês), "difference_hours" (total menos objetivo),
-            "achievement_percent" (% do objetivo)}]}.
+            "achievement_percent" (% do objetivo)}], "pagina", "por_pagina",
+            "tem_mais"}.
         """
-        params = _sem_nulos(
-            **{"filter[clock_at][gte]": data_inicio, "filter[clock_at][lte]": data_fim}
+        for valor, nome in ((data_inicio, "data_inicio"), (data_fim, "data_fim")):
+            if valor is not None:
+                validar_data_iso(valor, nome)
+        params: dict[str, Any] = _sem_nulos(
+            **{"filter[clock_at][gte]": data_inicio, "filter[clock_at][lte]": data_fim},
+            limit=limit,
+            page=page,
         )
+        if ids_colaboradores:
+            params["filter[employees][]"] = ids_colaboradores
         try:
             response = await client.get(
                 "/workshop/reports/objectives-by-employee", params=params
             )
         except OfficegestNotFoundError:
-            return {"objetivos": []}
-        return {"objetivos": response.get("data", [])}
+            return {"objetivos": [], "pagina": page, "por_pagina": limit, "tem_mais": False}
+        meta = response.get("meta", {}) if isinstance(response, dict) else {}
+        return {
+            "objetivos": response.get("data", []),
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
 
     @mcp.tool()
     async def relatorio_marcas_atendidas_mes() -> dict[str, Any]:

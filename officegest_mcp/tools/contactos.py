@@ -22,6 +22,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         nif: str | None = None,
         limit: int | None = None,
         page: int | None = None,
+        telefone: str | None = None,
+        telemovel: str | None = None,
+        cidade: str | None = None,
     ) -> dict[str, Any]:
         """Pesquisa contactos — pessoas de contacto genéricas (agenda),
         que podem existir soltas ou associadas a clientes, fornecedores,
@@ -38,6 +41,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             nif: NIF do contacto (campo "taxid"), exato.
             limit: máximo de resultados por página.
             page: número da página, a partir de 1.
+            telefone: telefone fixo (campo "phone1"), exato, tal como está
+                gravado (com ou sem espaços).
+            telemovel: telemóvel (campo "mobilephone"), exato, tal como
+                está gravado.
+            cidade: localidade (campo "city"), exata.
 
         Returns:
             "contactos": lista de {"id" (ID interno do contacto, usado
@@ -52,6 +60,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["filter[email]"] = email
         if nif is not None:
             params["filter[taxid]"] = nif
+        if telefone is not None:
+            params["filter[phone1]"] = telefone
+        if telemovel is not None:
+            params["filter[mobilephone]"] = telemovel
+        if cidade is not None:
+            params["filter[city]"] = cidade
         if limit is not None:
             params["limit"] = limit
         if page is not None:
