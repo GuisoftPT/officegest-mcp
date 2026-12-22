@@ -17,6 +17,7 @@ from . import _agregados as agregados
 from ._shared import (
     aviso_linhas_criadas,
     distinguir_linhas_repetidas,
+    linhas_simplificadas,
     acrescentar_dias_atraso,
     mesclar_extra,
     nao_encontrado,
@@ -111,6 +112,14 @@ def _recusar_extra_ignorado(
     if dicas:
         mensagem += " Usa: " + "; ".join(dicas) + "."
     raise ValueError(mensagem)
+
+
+# Tipos em que o documento final simplificado dispensa o número do fornecedor.
+_TIPOS_SEM_NUMERO_FORNECEDOR = frozenset({"EF", "NVF", "AFT", "QBR"})
+_SEM_COMPRA_SIMPLIFICADA = (
+    "A criação simplificada de compras ainda não está disponível na versão da API desta "
+    "empresa. Usa criar_rascunho_compra ou criar_documento_compra."
+)
 
 
 def _como_numero(valor: Decimal) -> int | float:
@@ -345,6 +354,104 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             **repetidas,
             **aviso_linhas_criadas(len(linhas_envio), data.get("lines")),
         }
+
+    @mcp.tool()
+    async def listar_tipos_documento_compra_simplificado() -> dict[str, Any]:
+        """Lista os tipos de documento que o utilizador pode criar com
+        `criar_documento_compra_simplificado` (`GET
+        /purchases/drafts-lite/allowed-types`): depende da configuração da
+        empresa e das permissões dele. Para os tipos da criação normal usa
+        `listar_tipos_documento_compra`.
+
+        Returns:
+            "tipos": lista de {"document_type" (o `tipo` a usar, ex. "FAF"),
+            "description"}.
+
+        Erros:
+            404 se a versão da API da empresa ainda não tiver esta criação.
+        """
+        try:
+            response = await client.get("/purchases/drafts-lite/allowed-types")
+        except OfficegestNotFoundError as exc:
+            raise nao_encontrado(exc, _SEM_COMPRA_SIMPLIFICADA) from exc
+        return {"tipos": response.get("data") or []}
+
+    @mcp.tool()
+    async def criar_documento_compra_simplificado(
+        id_fornecedor: int,
+        tipo: str,
+        linhas: list[dict[str, Any]],
+        numero_documento_fornecedor: str | None = None,
+        modo: Literal["rascunho", "documento"] = "rascunho",
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Cria um rascunho ou um documento de compra final só com os campos
+        mínimos (`POST /purchases/drafts-lite`): fornecedor, artigos, quantidades
+        e, se quiseres, preços; ex. uma encomenda rápida a um fornecedor. Sem
+        preço numa linha, a API usa o da tabela do fornecedor, com os descontos
+        dele, ou o preço de custo do artigo. Para descontos, IVA, data, séries ou
+        lotes usa `criar_documento_compra` ou `criar_rascunho_compra`.
+
+        Nem os rascunhos nem os documentos de compra se apagam pela API: por
+        omissão (`confirm=False`) só simula; mostra a simulação ao utilizador e
+        repete com `confirm=True`.
+
+        Args:
+            id_fornecedor: ID interno do fornecedor (ver
+                `procurar_fornecedores`).
+            tipo: "document_type" de
+                `listar_tipos_documento_compra_simplificado` (ex. "EF"
+                encomenda, "FAF" fatura de fornecedor).
+            linhas: lista de {"article_id" (referência do artigo), "quantity"
+                (> 0; omissão 1)} e, opcional, "selling_price" (preço unitário
+                sem IVA, 0 ou mais); ex. [{"article_id": "REF-001", "quantity":
+                2}]. Outros campos são recusados.
+            numero_documento_fornecedor: número do documento tal como emitido
+                pelo fornecedor. Opcional num rascunho; obrigatório no modo
+                "documento", exceto nos tipos "EF", "NVF", "AFT" e "QBR".
+            modo: "rascunho" (omissão) ou "documento" (final).
+            confirm: `False` (omissão) só simula; `True` cria a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido". Com `confirm=True`:
+            "documento" ("type" diz se ficou rascunho ou documento,
+            "document_type" e "number"). Nos dois, "linhas_repetidas" se linhas
+            iguais foram juntas.
+
+        Erros:
+            409 se o número já foi usado para o fornecedor (modo "documento");
+            422 se o tipo não for permitido ("ERROR_TIPOOP") ou o fornecedor ou
+            um artigo não existirem; 404 se a versão da API da empresa ainda não
+            tiver esta criação. ValueError se faltar o número do fornecedor ou
+            uma linha for inválida.
+        """
+        numero = (numero_documento_fornecedor or "").strip()
+        if modo == "documento" and not numero and tipo.strip().upper() not in _TIPOS_SEM_NUMERO_FORNECEDOR:
+            raise ValueError(
+                f"Um documento de compra final '{tipo}' precisa de numero_documento_fornecedor "
+                "(o número tal como emitido pelo fornecedor)."
+            )
+        linhas_envio, repetidas = linhas_simplificadas(linhas)
+        cabecalho: dict[str, Any] = {"supplier_id": id_fornecedor}
+        if numero:
+            cabecalho["number_on_supplier"] = numero
+        dados: dict[str, Any] = {
+            "document_type": tipo,
+            "type": "document" if modo == "documento" else "draft",
+            "document": cabecalho,
+            "lines": linhas_envio,
+        }
+        if not confirm:
+            o_que = "o documento de compra final" if modo == "documento" else "o rascunho de compra"
+            return simular_escrita(
+                f"criar {o_que} simplificado {tipo} do fornecedor {id_fornecedor}",
+                "POST", "/purchases/drafts-lite", dados, **repetidas,
+            )
+        try:
+            response = await client.post("/purchases/drafts-lite", json=dados)
+        except OfficegestNotFoundError as exc:
+            raise nao_encontrado(exc, _SEM_COMPRA_SIMPLIFICADA) from exc
+        return {"documento": (response or {}).get("data"), **repetidas}
 
     @mcp.tool()
     async def listar_linhas_pendentes_compra(

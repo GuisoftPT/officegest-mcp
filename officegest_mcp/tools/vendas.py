@@ -18,6 +18,7 @@ from ..client import OfficegestClient
 from ._shared import (
     aviso_linhas_criadas,
     distinguir_linhas_repetidas,
+    linhas_simplificadas,
     executar_eliminacao,
     mesclar_extra,
     nao_encontrado,
@@ -124,6 +125,10 @@ def _renomear(dados: dict[str, Any], nomes: dict[str, str]) -> dict[str, Any]:
             valor = novo.pop(antigo)
             novo.setdefault(atual, valor)
     return novo
+
+
+# Nomes das linhas na versão anterior da criação simplificada.
+_NOMES_LINHA_SIMPLIFICADA_ANTIGOS = {"article_id": "idarticle", "selling_price": "sellingprice"}
 
 
 def _linhas_nomes_internos(linhas: list[Any]) -> list[Any]:
@@ -2541,16 +2546,29 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
 
     @mcp.tool()
     async def listar_tipos_documento_simplificado() -> dict[str, Any]:
-        """Lista os tipos de documento aceites na criação simplificada de documentos
-        de venda (`GET /sales/dtypes-lite`): o "dtype" de cada um é o `tipo` de
-        `criar_documento_venda_simplificado`. Para os tipos da emissão normal usa
-        `listar_tipos_documento`.
+        """Lista os tipos de documento que o utilizador pode criar com
+        `criar_documento_venda_simplificado` (`GET
+        /sales/drafts-lite/allowed-types`): depende da configuração da empresa e
+        das permissões dele. O "document_type" é o `tipo` dessa tool. Para os
+        tipos da emissão normal usa `listar_tipos_documento`.
 
         Returns:
-            "tipos": lista de {"dtype" (ex. "FT", "FR", "ENC"), "description"}.
+            "tipos": lista de {"document_type" (ex. "FT", "ENC"), "description"}.
         """
-        response = await client.get("/sales/dtypes-lite")
-        return {"tipos": response.get("data", [])}
+        try:
+            response = await client.get("/sales/drafts-lite/allowed-types")
+        except OfficegestNotFoundError:
+            # Empresas com uma versão anterior da API: mesma lista, na rota antiga.
+            response = await client.get("/sales/dtypes-lite")
+        return {
+            "tipos": [
+                {
+                    "document_type": tipo.get("document_type", tipo.get("dtype")),
+                    "description": tipo.get("description"),
+                }
+                for tipo in response.get("data") or []
+            ]
+        }
 
     @mcp.tool()
     async def listar_lancamentos_diretos(
@@ -2621,79 +2639,82 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         confirm: bool = False,
     ) -> dict[str, Any]:
         """Cria um rascunho ou um documento de venda final só com os campos
-        mínimos (`POST /sales/docs-drafts-lite`): o tipo de documento e a série
-        saem do `tipo` simplificado e dos parâmetros da empresa. `modo` escolhe
-        o que se cria (por omissão, rascunho, como na API). Por omissão
+        mínimos (`POST /sales/drafts-lite`): cliente, artigos, quantidades e, se
+        quiseres, preços. A série e o resto saem dos parâmetros da empresa. `modo`
+        escolhe o que se cria (por omissão, rascunho). Por omissão
         (`confirm=False`) só simula; o modo "documento" emite um documento
-        fiscal real. Sem preço numa linha, a API usa o do cliente. Para a
-        emissão normal, com estimativa de total, usa `criar_documento_venda`.
-        Nas empresas sem esta correspondência configurada a API responde 422
-        "Unresolved document type for dtype".
+        fiscal real. Sem preço numa linha, a API usa o do cliente, com os
+        descontos dele. Para descontos, observações, IVA, números de série ou
+        lotes usa `criar_documento_venda` ou `criar_rascunho_venda`.
 
         Args:
-            tipo: código simplificado ("dtype" de
-                `listar_tipos_documento_simplificado`, ex. "FT").
-            linhas: lista de {"idarticle" (referência do artigo), "quantity" (> 0)}
-                e, opcional, "sellingprice" (preço unitário sem IVA, > 0); ex.
-                [{"idarticle": "REF-001", "quantity": 2}].
+            tipo: "document_type" de `listar_tipos_documento_simplificado`
+                (ex. "FT").
+            linhas: lista de {"article_id" (referência do artigo), "quantity"
+                (> 0; omissão 1)} e, opcional, "selling_price" (preço unitário
+                sem IVA, 0 ou mais); ex. [{"article_id": "REF-001", "quantity":
+                2}]. Outros campos são recusados.
             id_cliente: ID interno do cliente (de `procurar_clientes`); omitido, a
-                API usa o cliente por omissão da empresa.
+                API usa o consumidor final da empresa.
             modo: "rascunho" (omissão) cria um rascunho; "documento" emite o
-                documento final (campo "type" da API).
-            extra: só {"document": {...}}, com campos do cabeçalho com os nomes
-                da API (ex. {"document": {"observations": "..."}}); outros campos
-                são recusados.
+                documento final.
+            extra: não usar: a API não guarda mais nenhum campo nesta rota e
+                qualquer valor é recusado.
             confirm: False (omissão) só simula; True cria a sério.
 
         Returns:
             Simulação: "simulacao", "aviso", "payload_que_seria_enviado". Com
-            `confirm=True`: "documento" (resposta da API: "type" diz se ficou
-            rascunho ou documento, e "number").
+            `confirm=True`: "documento" ("type" diz se ficou rascunho ou
+            documento, "document_type" e "number"). Nos dois,
+            "linhas_repetidas" se linhas iguais foram juntas.
 
         Erros:
-            422 se faltar o tipo ou uma linha sem "idarticle", ou se o tipo não
-            tiver correspondência configurada. `ValueError` se uma quantidade ou
-            preço for negativo, ou se `extra` tiver campos que a API não guarda.
+            422 se o tipo não for permitido ("ERROR_TIPOOP") ou o cliente ou um
+            artigo não existirem. `ValueError` se uma linha tiver campos a mais,
+            quantidade 0 ou negativa, ou preço negativo.
         """
-        linhas = _linhas_nomes_internos(linhas)
-        _validar_linhas_venda(linhas)
-        ignorados = sorted(set(extra or {}) - {"document"})
-        if ignorados:
+        if extra:
             raise ValueError(
-                f"extra tem {ignorados}, que a API não guarda nesta rota (perdia-se sem "
-                'erro). Para escolher rascunho ou documento usa `modo`; campos do '
-                'cabeçalho vão em extra={"document": {...}}.'
+                f"extra tem {sorted(extra)}, que a API não guarda num documento "
+                "simplificado (perdia-se sem erro). Para observações e outros campos do "
+                "cabeçalho usa criar_documento_venda ou criar_rascunho_venda."
             )
-        cabecalho = dict((extra or {}).get("document") or {})
-        if id_cliente is not None:
-            if "idcustomer" in cabecalho:
-                raise ValueError(
-                    'extra["document"] tem "idcustomer": indica o cliente só em id_cliente.'
-                )
-            cabecalho["idcustomer"] = str(id_cliente)
+        linhas_envio, repetidas = linhas_simplificadas(linhas)
         dados: dict[str, Any] = {
-            "dtype": tipo,
+            "document_type": tipo,
             "type": "document" if modo == "documento" else "draft",
-            "lines": linhas,
+            "lines": linhas_envio,
         }
-        if cabecalho:
-            dados["document"] = cabecalho
+        if id_cliente is not None:
+            dados["document"] = {"customer_id": str(id_cliente)}
         if not confirm:
             o_que = "emitir um documento de venda final" if modo == "documento" else (
                 "criar um rascunho de venda"
             )
-            return _resposta_simulacao(f"{o_que} simplificado '{tipo}'", dados)
-        response = await client.post("/sales/docs-drafts-lite", json=dados)
+            return _resposta_simulacao(f"{o_que} simplificado '{tipo}'", dados, **repetidas)
+        try:
+            response = await client.post("/sales/drafts-lite", json=dados)
+        except OfficegestNotFoundError:
+            # A rota não existe (nada foi criado): empresas com uma versão
+            # anterior da API têm-na noutro caminho e com os nomes antigos.
+            antigo: dict[str, Any] = {
+                "dtype": tipo,
+                "type": dados["type"],
+                "lines": [_renomear(linha, _NOMES_LINHA_SIMPLIFICADA_ANTIGOS) for linha in linhas_envio],
+            }
+            if id_cliente is not None:
+                antigo["document"] = {"idcustomer": str(id_cliente)}
+            response = await client.post("/sales/docs-drafts-lite", json=antigo)
         data = (response or {}).get("data")
         audit.registar(
             "criar_documento_venda_simplificado",
             utilizador_id=await client.ensure_user_id(),
             detalhe={
                 "tipo": tipo, "modo": modo, "id_cliente": id_cliente,
-                "numero_linhas": len(linhas),
+                "numero_linhas": len(linhas_envio),
             },
         )
-        return {"documento": data}
+        return {"documento": data, **repetidas}
 
     async def enviar_documento_transporte_at(
         tipo: str,

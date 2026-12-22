@@ -8,14 +8,14 @@ disponíveis quando o agente os ativa (`ativar_grupo_tools`) ou com
 `OFFICEGEST_TOOLSETS`. A descrição completa de cada tool (parâmetros,
 respostas, avisos) é a que o agente recebe e está no docstring da função.
 
-**466 tools no total.**
+**471 tools no total.**
 
 | Grupo | Tools | Ativo por omissão | Conteúdo |
 |---|---|---|---|
 | [clientes](#clientes) | 22 | sim | Clientes: pesquisa, ficha, moradas, contactos, saldo, dívidas, preços e histórico. |
-| [entidades](#entidades) | 44 | a pedido | Fornecedores, colaboradores, prospects, comerciais e contactos. |
+| [entidades](#entidades) | 47 | a pedido | Fornecedores, colaboradores, prospects, comerciais e contactos. |
 | [stock](#stock) | 80 | a pedido | Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos. |
-| [compras](#compras) | 15 | a pedido | Documentos e rascunhos de compra; relatórios de compras e do que devemos. |
+| [compras](#compras) | 17 | a pedido | Documentos e rascunhos de compra; relatórios de compras e do que devemos. |
 | [vendas](#vendas) | 54 | sim | Documentos de venda, recibos, rascunhos, anulações e relatórios de vendas, margem e objetivos. |
 | [crm](#crm) | 25 | a pedido | Marcações CRM, categorias, tipos de tarefa, oportunidades e plano de atividades. |
 | [oficina](#oficina) | 116 | a pedido | Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções e relatórios de oficina. |
@@ -75,6 +75,7 @@ Fornecedores, colaboradores, prospects, comerciais e contactos.
 | `atualizar_comercial` | escrita | Atualiza parcialmente um comercial (vendedor/agente) (`PATCH /entities/sellers/{id}`): só os campos enviados mudam. |
 | `atualizar_contacto` | escrita | Atualiza parcialmente um contacto (pessoa de contacto) (`PATCH /entities/contacts/{id}`): só os campos enviados mudam. |
 | `atualizar_fornecedor` | escrita | Atualiza parcialmente um fornecedor: só envia os campos indicados (`PATCH /entities/suppliers/{id}`). |
+| `atualizar_grupo_permissoes` | escrita | Muda o nome ou as permissões de um grupo (`PATCH /tables/privileges/{id}`). |
 | `atualizar_morada_fornecedor` | escrita | Atualiza parcialmente uma morada adicional de um fornecedor (`PATCH /entities/suppliers/{id}/addresses/{id_morada}`). |
 | `atualizar_morada_prospect` | escrita | Atualiza parcialmente uma morada adicional de um prospect (`PATCH /entities/prospects/{id}/addresses/{id_morada}`): só os campos enviados mudam. |
 | `atualizar_prospect` | escrita | Atualiza parcialmente um prospect (lead) (`PATCH /entities/prospects/{id}`): só os campos enviados mudam. |
@@ -82,6 +83,7 @@ Fornecedores, colaboradores, prospects, comerciais e contactos.
 | `criar_comercial` | escrita | Cria um comercial — vendedor/agente comercial (`POST /entities/sellers`). |
 | `criar_contacto` | escrita | Cria um contacto — pessoa de contacto genérica (`POST /entities/contacts`); só o nome é obrigatório. |
 | `criar_fornecedor` | escrita | Cria um fornecedor (`POST /entities/suppliers`). |
+| `criar_grupo_permissoes` | escrita | Cria um grupo de permissões (`POST /tables/privileges`), para depois o dar a colaboradores com `atualizar_colaborador`. |
 | `criar_morada_fornecedor` | escrita | Adiciona uma morada adicional a um fornecedor (`POST /entities/suppliers/{id}/addresses`). |
 | `criar_morada_prospect` | escrita | Adiciona uma morada adicional a um prospect (`POST /entities/prospects/{id}/addresses`), com os mesmos campos de `criar_morada_cliente`. |
 | `criar_prospect` | escrita | Cria um prospect — potencial cliente (lead) (`POST /entities/prospects`). |
@@ -106,6 +108,7 @@ Fornecedores, colaboradores, prospects, comerciais e contactos.
 | `obter_comercial` | leitura | Obtém a ficha de um comercial (vendedor/agente) pelo ID interno (`GET /entities/sellers/{id}`). |
 | `obter_contacto` | leitura | Obtém a ficha de um contacto (pessoa de contacto) pelo ID interno, incluindo as entidades a que está associado (`GET /entities/contacts/{id}`). |
 | `obter_fornecedor` | leitura | Detalhes de um fornecedor pelo ID interno (`GET /entities/suppliers/{id}`). |
+| `obter_grupo_permissoes` | leitura | Obtém um grupo de permissões e os códigos do que os colaboradores dele podem fazer (`GET /tables/privileges/{id}`). |
 | `obter_morada_fornecedor` | leitura | Detalhes de uma morada adicional de um fornecedor (`GET /entities/suppliers/{id}/addresses/{id_morada}`). |
 | `obter_morada_prospect` | leitura | Obtém uma morada adicional de um prospect (`GET /entities/prospects/{id}/addresses/{id_morada}`). |
 | `obter_prospect` | leitura | Obtém a ficha de um prospect (lead) pelo ID interno (`GET /entities/prospects/{id}`). |
@@ -210,10 +213,12 @@ Documentos e rascunhos de compra; relatórios de compras e do que devemos.
 |---|---|---|
 | `concluir_linhas_encomenda_fornecedor` | escrita | Dá linhas de uma encomenda a fornecedor como totalmente entregues, como a caixa de fechar linha na grelha do documento (`POST /purchases/documents/{tipo}/{numero}/close-lines`). |
 | `criar_documento_compra` | escrita | Cria um documento de compra definitivo — fatura de fornecedor, nota de crédito, etc. |
+| `criar_documento_compra_simplificado` | escrita | Cria um rascunho ou um documento de compra final só com os campos mínimos (`POST /purchases/drafts-lite`): fornecedor, artigos, quantidades e, se quiseres, preços; ex. |
 | `criar_rascunho_compra` | escrita | Cria um rascunho (não definitivo) de documento de compra (`POST /purchases/drafts/{tipo}`). |
 | `ler_fatura_fornecedor` | escrita | Lê uma fatura de fornecedor em PDF com o OCR do Officegest (módulo DMS) e devolve os dados já cruzados com o ERP (`POST /dms/ocr` e `GET /dms/ocr/{id}`): fornecedor (e se já existe), número e datas da fatura, se já foi importada e as linhas (artigo, quantidade, preço, IVA). |
 | `listar_linhas_pendentes_compra` | leitura | Linhas de documentos de compra já criados, de um fornecedor, armazém e tipo, com quantidade ainda por entregar/processar (`quantity_to_deliver` > 0) (`POST /purchases/documents/{tipo}/pending-lines`). |
 | `listar_tipos_documento_compra` | leitura | Lista os tipos de documento de compra aceites e os seus códigos (`POST /purchases/drafts` com corpo vazio; só devolve a lista). |
+| `listar_tipos_documento_compra_simplificado` | leitura | Lista os tipos de documento que o utilizador pode criar com `criar_documento_compra_simplificado` (`GET /purchases/drafts-lite/allowed-types`): depende da configuração da empresa e das permissões dele. |
 | `obter_leitura_fatura_fornecedor` | leitura | Resultado de uma leitura OCR de fatura de fornecedor já iniciada com `ler_fatura_fornecedor` (`GET /dms/ocr/{id}`). |
 | `relatorio_artigos_compra_por_grupo` | leitura | Quantidade, valor sem IVA, IVA e total das compras de um período por grupo: loja, série, estado, família, fornecedor, marca, oportunidade, setor de atividade, artigo ou centro de custo (`GET /purchases/reports/articles-by-document/groups`), do maior para o menor, com os totais de todos os grupos em "totais". |
 | `relatorio_artigos_por_documento_compra` | leitura | Linhas de artigo dos documentos de compra de um período — artigo, quantidade, preço unitário, totais e família, uma entrada por linha de documento, paginada (`GET /purchases/reports/articles-by-document`). |
@@ -237,7 +242,7 @@ Documentos de venda, recibos, rascunhos, anulações e relatórios de vendas, ma
 | `atualizar_estado_documento_venda` | escrita | Muda o estado de um documento de venda, ex. |
 | `clonar_documento_venda` | escrita | Emite um documento de venda NOVO e independente com as linhas (e descontos) de um existente, opcionalmente noutra série, tipo ou cliente (`POST /sales/documents/{tipo}`) — ex. |
 | `criar_documento_venda` | escrita | Emite um documento de venda final — fatura, orçamento, encomenda, guia, etc. |
-| `criar_documento_venda_simplificado` | escrita | Cria um rascunho ou um documento de venda final só com os campos mínimos (`POST /sales/docs-drafts-lite`): o tipo de documento e a série saem do `tipo` simplificado e dos parâmetros da empresa. |
+| `criar_documento_venda_simplificado` | escrita | Cria um rascunho ou um documento de venda final só com os campos mínimos (`POST /sales/drafts-lite`): cliente, artigos, quantidades e, se quiseres, preços. |
 | `criar_nota_credito` | escrita | Emite uma Nota de Crédito sobre um documento de venda existente, no todo ou em parte (`POST /sales/documents/{tipo_nota_credito}`): lê o original e constrói por ti as referências `number_ori`/ `type_ori`/`line_ori` de cada linha. |
 | `criar_rascunho_venda` | escrita | Cria um rascunho de documento de venda (`POST /sales/drafts/{tipo}`) — sem efeito fiscal nem número de série oficial, e eliminável com `eliminar_rascunho_venda`. |
 | `criar_recibo` | escrita | Regista o pagamento de um ou mais documentos de venda emitindo um recibo (`POST /sales/receipts/{tipo}`). |
@@ -252,7 +257,7 @@ Documentos de venda, recibos, rascunhos, anulações e relatórios de vendas, ma
 | `listar_recibos` | leitura | Lista recibos de um tipo, com filtro por cliente, estado ou datas (`GET /sales/receipts/{tipo}`). |
 | `listar_registo_acoes_documento` | leitura | Lista o registo de ações (log) de um documento de venda: quem fez o quê e quando, do mais recente para o mais antigo (`GET /sales/action-log`). |
 | `listar_tipos_documento` | leitura | Lista os códigos de tipo de documento de venda deste tenant (`GET /sales/documents`) — o campo "type" é o `tipo` das restantes tools de Vendas. |
-| `listar_tipos_documento_simplificado` | leitura | Lista os tipos de documento aceites na criação simplificada de documentos de venda (`GET /sales/dtypes-lite`): o "dtype" de cada um é o `tipo` de `criar_documento_venda_simplificado`. |
+| `listar_tipos_documento_simplificado` | leitura | Lista os tipos de documento que o utilizador pode criar com `criar_documento_venda_simplificado` (`GET /sales/drafts-lite/allowed-types`): depende da configuração da empresa e das permissões dele. |
 | `listar_tipos_rascunho_venda` | leitura | Lista os tipos de documento aceites para rascunhos de venda (`GET /sales/drafts`). |
 | `listar_tipos_recibo` | leitura | Lista os tipos de recibo (`GET /sales/receipts`), normalmente "R" (recibo) e "RE" (Receipt Reversal). |
 | `listar_validacoes_documentos` | leitura | Lista documentos de venda em aberto com o resumo da validação de picking/expedição — quanto da mercadoria faturada já foi fisicamente separada/lida (`GET /sales/document-validations`). |

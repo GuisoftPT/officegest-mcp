@@ -497,6 +497,73 @@ def distinguir_linhas_repetidas(
     return finais, {"linhas_repetidas": "; ".join(partes) + "."}
 
 
+# Campos de linha das rotas simplificadas ("drafts-lite") de vendas e compras;
+# a API descarta os restantes sem erro.
+_CAMPOS_LINHA_SIMPLIFICADA = {
+    "article_id": "article_id",
+    "idarticle": "article_id",
+    "quantity": "quantity",
+    "selling_price": "selling_price",
+    "sellingprice": "selling_price",
+}
+
+
+def linhas_simplificadas(
+    linhas: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Linhas de um documento simplificado com os nomes atuais da API
+    ("article_id", "quantity", "selling_price"); aceita também "idarticle" e
+    "sellingprice". Recusa campos que a API não guarda e valores inválidos.
+    Linhas iguais juntam-se, com a quantidade somada: a API descartava-as.
+
+    Devolve as linhas e um aviso para a resposta (vazio se nada se juntou)."""
+    if not linhas:
+        raise ValueError("Indica pelo menos uma linha.")
+    convertidas: list[dict[str, Any]] = []
+    for indice, original in enumerate(linhas, start=1):
+        if not isinstance(original, dict):
+            raise ValueError(
+                f'Linha {indice}: tem de ser um objeto, ex. {{"article_id": "REF-001", "quantity": 2}}.'
+            )
+        ignorados = sorted(set(original) - set(_CAMPOS_LINHA_SIMPLIFICADA))
+        if ignorados:
+            raise ValueError(
+                f"Linha {indice}: {ignorados} não se guarda num documento simplificado. Só "
+                '"article_id", "quantity" e "selling_price"; para descontos, IVA, séries ou '
+                "lotes usa a tool de criação normal."
+            )
+        linha: dict[str, Any] = {}
+        for nome, valor in original.items():
+            atual = _CAMPOS_LINHA_SIMPLIFICADA[nome]
+            if valor is None:
+                continue
+            if atual in linha and linha[atual] != valor:
+                raise ValueError(f"Linha {indice}: '{atual}' indicado duas vezes com valores diferentes.")
+            linha[atual] = valor
+        artigo = str(linha.get("article_id") or "").strip()
+        if not artigo:
+            raise ValueError(f'Linha {indice}: falta "article_id" (referência do artigo).')
+        linha["article_id"] = artigo
+        # Sem quantidade a API assume 1: explícita, para se poder somar.
+        linha.setdefault("quantity", 1)
+        for campo in ("quantity", "selling_price"):
+            if campo not in linha:
+                continue
+            valor = linha[campo]
+            try:
+                numero = Decimal(str(valor).strip().replace(",", "."))
+            except InvalidOperation:
+                numero = Decimal("NaN")
+            if isinstance(valor, bool) or not numero.is_finite():
+                raise ValueError(f"Linha {indice}: '{campo}' tem de ser um número (ex. 2.5), não {valor!r}.")
+            if numero < 0 or (campo == "quantity" and numero == 0):
+                minimo = "maior que 0" if campo == "quantity" else "0 ou mais (não negativo)"
+                raise ValueError(f"Linha {indice}: '{campo}' tem de ser {minimo}.")
+            linha[campo] = int(numero) if numero == numero.to_integral_value() else float(numero)
+        convertidas.append(linha)
+    return distinguir_linhas_repetidas(convertidas, chaves_neutras=())
+
+
 def _somar_quantidade(alvo: dict[str, Any], linha: dict[str, Any]) -> None:
     soma = Decimal(str(alvo["quantity"])) + Decimal(str(linha["quantity"]))
     alvo["quantity"] = int(soma) if soma == soma.to_integral_value() else float(soma)

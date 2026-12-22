@@ -2836,14 +2836,6 @@
   "filtros": [],
   "exemplo": null
  },
- "GET /sales/dtypes-lite": {
-  "area": "Vendas — documentos, rascunhos e recibos",
-  "descricao": "Tipos de documento aceites por /sales/docs-drafts-lite.",
-  "explicacao": "Devolve a lista simplificada de tipos de documento aceites pela rota /sales/docs-drafts-lite.",
-  "obrigatorios": [],
-  "filtros": [],
-  "exemplo": null
- },
  "GET /sales/parameters": {
   "area": "Parâmetros dos módulos",
   "descricao": "Parâmetros do módulo de vendas, agrupados por tema.",
@@ -10954,37 +10946,6 @@
    }
   }
  },
- "POST /sales/docs-drafts-lite": {
-  "area": "Vendas — documentos, rascunhos e recibos",
-  "descricao": "Cria um documento ou rascunho de venda só com os campos mínimos.",
-  "explicacao": "Cria um documento ou rascunho de venda apenas com os campos mínimos. O tipo de documento é resolvido a partir do alias indicado em dtype e dos parâmetros da empresa. Devolve 422 se faltar dtype ou se o conteúdo for inválido.",
-  "obrigatorios": [
-   {
-    "nome": "dtype",
-    "onde": "corpo",
-    "descricao": "Alias do tipo de documento, resolvido com os parâmetros da empresa."
-   }
-  ],
-  "filtros": [
-   {
-    "nome": "type",
-    "descricao": "Tipo, campo opcional sem descrição na documentação."
-   },
-   {
-    "nome": "document",
-    "descricao": "Objeto com os dados do documento."
-   },
-   {
-    "nome": "lines",
-    "descricao": "Linhas do documento."
-   }
-  ],
-  "exemplo": {
-   "corpo": {
-    "dtype": "FT"
-   }
-  }
- },
  "POST /sales/document-validations/{number}/lines": {
   "area": "Vendas — documentos, rascunhos e recibos",
   "descricao": "Regista a quantidade validada (fisicamente separada/lida) de uma linha de um documento de venda.",
@@ -14957,6 +14918,236 @@
     "phone_prefix": "351",
     "phone": "211000000",
     "description": "Geral"
+   }
+  }
+ },
+ "GET /sales/drafts-lite/allowed-types": {
+  "area": "Vendas — documentos, rascunhos e recibos",
+  "descricao": "Tipos de documento aceites por POST /sales/drafts-lite.",
+  "explicacao": "Devolve os tipos de documento de venda que o utilizador pode criar com POST /sales/drafts-lite, conforme a configuração da empresa e as permissões dele. Cada tipo traz document_type (o código a enviar) e description. Substitui GET /sales/dtypes-lite.",
+  "obrigatorios": [],
+  "filtros": [],
+  "exemplo": null
+ },
+ "POST /sales/drafts-lite": {
+  "area": "Vendas — documentos, rascunhos e recibos",
+  "descricao": "Cria um rascunho ou documento de venda só com os campos mínimos.",
+  "explicacao": "Cria um rascunho ou um documento de venda só com cliente, artigos, quantidades e, se necessário, preços. O tipo tem de estar em GET /sales/drafts-lite/allowed-types. Sem type cria um rascunho; com type igual a document emite o documento final. Sem preço numa linha usa o preço do cliente. Outros campos são ignorados. Devolve 422 com error_code e error_message se a criação falhar. Substitui POST /sales/docs-drafts-lite.",
+  "obrigatorios": [
+   {
+    "nome": "lines",
+    "onde": "corpo",
+    "descricao": "Linhas do documento."
+   },
+   {
+    "nome": "lines.article_id",
+    "onde": "corpo",
+    "descricao": "Referência do artigo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "document_type",
+    "descricao": "Código do tipo de documento; omitido, cria uma encomenda."
+   },
+   {
+    "nome": "type",
+    "descricao": "draft (omissão) cria um rascunho; document emite o documento final."
+   },
+   {
+    "nome": "document.customer_id",
+    "descricao": "ID do cliente; omitido, o consumidor final da empresa."
+   },
+   {
+    "nome": "lines.quantity",
+    "descricao": "Quantidade, maior que 0; omitida, 1."
+   },
+   {
+    "nome": "lines.selling_price",
+    "descricao": "Preço unitário sem IVA, 0 ou mais; omitido, o preço do cliente."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "document_type": "FT",
+    "type": "draft",
+    "document": {
+     "customer_id": "123"
+    },
+    "lines": [
+     {
+      "article_id": "REF-001",
+      "quantity": 2
+     }
+    ]
+   }
+  }
+ },
+ "GET /purchases/drafts-lite/allowed-types": {
+  "area": "Compras",
+  "descricao": "Tipos de documento aceites por POST /purchases/drafts-lite.",
+  "explicacao": "Devolve os tipos de documento de compra que o utilizador pode criar com POST /purchases/drafts-lite, conforme a configuração da empresa e as permissões dele. Cada tipo traz document_type (o código a enviar) e description.",
+  "obrigatorios": [],
+  "filtros": [],
+  "exemplo": null
+ },
+ "POST /purchases/drafts-lite": {
+  "area": "Compras",
+  "descricao": "Cria um rascunho ou documento de compra só com os campos mínimos.",
+  "explicacao": "Cria um rascunho ou um documento de compra só com fornecedor, artigos, quantidades e, se necessário, preços. O tipo tem de estar em GET /purchases/drafts-lite/allowed-types. Sem type cria um rascunho; com type igual a document cria o documento final, que exige o número do fornecedor (exceto EF, NVF, AFT e QBR). Sem preço numa linha usa o da tabela do fornecedor ou o preço de custo. Devolve 409 se o número já existir para o fornecedor e 422 se a criação falhar.",
+  "obrigatorios": [
+   {
+    "nome": "document.supplier_id",
+    "onde": "corpo",
+    "descricao": "ID do fornecedor."
+   },
+   {
+    "nome": "lines",
+    "onde": "corpo",
+    "descricao": "Linhas do documento."
+   },
+   {
+    "nome": "lines.article_id",
+    "onde": "corpo",
+    "descricao": "Referência do artigo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "document_type",
+    "descricao": "Código do tipo de documento; omitido, EF (encomenda a fornecedor)."
+   },
+   {
+    "nome": "type",
+    "descricao": "draft (omissão) cria um rascunho; document cria o documento final."
+   },
+   {
+    "nome": "document.number_on_supplier",
+    "descricao": "Número do documento do fornecedor."
+   },
+   {
+    "nome": "lines.quantity",
+    "descricao": "Quantidade, maior que 0; omitida, 1."
+   },
+   {
+    "nome": "lines.selling_price",
+    "descricao": "Preço unitário sem IVA, 0 ou mais; omitido, o do fornecedor."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "document_type": "EF",
+    "type": "draft",
+    "document": {
+     "supplier_id": 123
+    },
+    "lines": [
+     {
+      "article_id": "REF-001",
+      "quantity": 2
+     }
+    ]
+   }
+  }
+ },
+ "GET /tables/privileges": {
+  "area": "Tabelas de apoio",
+  "descricao": "Lista os grupos de permissões.",
+  "explicacao": "Devolve o ID e o nome dos grupos de permissões. O ID é o valor de permissions_group dos colaboradores.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "id",
+    "descricao": "Só o grupo com este ID."
+   },
+   {
+    "nome": "description",
+    "descricao": "Parte do nome do grupo."
+   },
+   {
+    "nome": "order",
+    "descricao": "Ordenar por id ou description."
+   },
+   {
+    "nome": "sorder",
+    "descricao": "Sentido: ASC ou DESC."
+   },
+   {
+    "nome": "limit",
+    "descricao": "Resultados por página."
+   },
+   {
+    "nome": "page",
+    "descricao": "Número da página."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /tables/privileges/{id}": {
+  "area": "Tabelas de apoio",
+  "descricao": "Obtém um grupo de permissões e os seus códigos.",
+  "explicacao": "Devolve o nome do grupo e, em privs, a lista de códigos do que os colaboradores podem fazer. all dá acesso total e none bloqueia todos os acessos. Devolve 404 se o grupo não existir.",
+  "obrigatorios": [
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "ID do grupo."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "POST /tables/privileges": {
+  "area": "Tabelas de apoio",
+  "descricao": "Cria um grupo de permissões.",
+  "explicacao": "Cria um grupo de permissões com o nome e a lista de códigos indicados. Os códigos não são verificados: use os que aparecem num grupo existente. all dá acesso total.",
+  "obrigatorios": [
+   {
+    "nome": "description",
+    "onde": "corpo",
+    "descricao": "Nome do grupo, com 3 caracteres ou mais."
+   },
+   {
+    "nome": "privs",
+    "onde": "corpo",
+    "descricao": "Lista de códigos de permissão."
+   }
+  ],
+  "filtros": [],
+  "exemplo": {
+   "corpo": {
+    "description": "Balcão",
+    "privs": [
+     "entidades",
+     "entidades:prospect"
+    ]
+   }
+  }
+ },
+ "PATCH /tables/privileges/{id}": {
+  "area": "Tabelas de apoio",
+  "descricao": "Altera o nome ou as permissões de um grupo.",
+  "explicacao": "Altera um grupo de permissões, com efeito em todos os colaboradores dele. A lista privs substitui a anterior por inteiro: envie sempre todos os códigos que devem ficar. Devolve 404 se o grupo não existir.",
+  "obrigatorios": [
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "ID do grupo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "description",
+    "descricao": "Nome novo, com 3 caracteres ou mais."
+   },
+   {
+    "nome": "privs",
+    "descricao": "Lista completa de códigos de permissão."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "description": "Balcão"
    }
   }
  }

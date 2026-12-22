@@ -75,7 +75,8 @@ CONTEUDO: dict[str, str] = {
     "saldo, dívidas e dias de atraso, conta corrente, preços especiais, vendas mensais e "
     "artigos mais comprados de um cliente, campos extra",
     "entidades": "fornecedores (procurar, ficha, criar, eliminar), colaboradores e "
-    "funcionários, prospects/leads, comerciais e zonas, contactos",
+    "funcionários, grupos de permissões (ver, criar, alterar), prospects/leads, comerciais e "
+    "zonas, contactos",
     "stock": "artigos (procurar por texto parcial, ficha, foto, equivalentes, kits, lotes, "
     "nºs de série), "
     "stock por armazém, armazéns, preço de um artigo para um cliente, campanhas de "
@@ -84,7 +85,7 @@ CONTEUDO: dict[str, str] = {
     "códigos de barras e etiquetas, campos extra de artigo (ligar grupo, preencher), "
     "listar artigos com filtros, tabela de preços, montar/desmontar kits e componentes, "
     "criar/alterar artigos em lote, linhas de contagens de stock, TecDoc (equivalentes)",
-    "compras": "documentos e rascunhos de compra, encomendas e linhas por entregar de um "
+    "compras": "documentos e rascunhos de compra (completos ou simplificados), encomendas e linhas por entregar de um "
     "fornecedor, dar linhas de encomenda como entregues, faturas de fornecedores por pagar, "
     "a quem devemos, total comprado, totais de compras por fornecedor/família/artigo/"
     "tipo de documento, ler uma fatura de fornecedor em PDF por OCR",

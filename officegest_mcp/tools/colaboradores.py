@@ -1,6 +1,7 @@
 """Tools MCP para os colaboradores (`entities/employees`). Mudanças de
 acessos (grupo de permissões, login, password) simulam por omissão; os
-contactos pessoais não se alteram pela API.
+contactos pessoais não se alteram pela API. Inclui os grupos de permissões
+(`tables/privileges`).
 """
 
 from __future__ import annotations
@@ -23,6 +24,37 @@ _CAMPOS_ACESSO = ("permissions_group", "login", "password", "force_password_chan
 # A API recusa (403) mudar o email ou o telemóvel de um colaborador: só a
 # aplicação web, num dispositivo de confiança, o pode fazer.
 _CAMPOS_CONTACTO = ("email", "email_2", "email_3", "mobile_phone", "cellphone")
+
+# Códigos especiais de um grupo de permissões.
+_PERMISSAO_TOTAL = "all"
+_SEM_PERMISSOES = "none"
+_MAX_PERMISSOES_RESPOSTA = 500
+
+
+def _codigos_permissao(codigos: list[str] | None, nome: str) -> list[str]:
+    """Códigos sem espaços nem repetições, pela ordem recebida."""
+    limpos = list(dict.fromkeys(str(codigo).strip() for codigo in codigos or []))
+    if "" in limpos:
+        raise ValueError(f"{nome} tem um código de permissão vazio.")
+    return limpos
+
+
+def _aviso_permissoes(codigos: list[str]) -> dict[str, Any]:
+    if _PERMISSAO_TOTAL not in codigos:
+        if _SEM_PERMISSOES not in codigos:
+            return {}
+        return {
+            "aviso_sem_acesso": (
+                'O código "none" bloqueia todos os acessos do grupo, mesmo que ele tenha '
+                "outras permissões."
+            )
+        }
+    return {
+        "aviso_acesso_total": (
+            'O código "all" dá acesso total ao Officegest (administrador). Confirma com o '
+            "utilizador que é mesmo isso que quer."
+        )
+    }
 
 
 def register(mcp: FastMCP, client: OfficegestClient) -> None:
@@ -333,3 +365,179 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             raise nao_encontrado(exc, mensagem_404) from exc
 
         return (response or {}).get("data", {})
+
+    async def _ler_grupo(id_grupo: int) -> dict[str, Any]:
+        try:
+            response = await client.get(f"/tables/privileges/{id_grupo}")
+        except OfficegestNotFoundError as exc:
+            raise nao_encontrado(
+                exc, f"Não existe nenhum grupo de permissões com o ID {id_grupo} no Officegest."
+            ) from exc
+        return response.get("data") or {}
+
+    @mcp.tool()
+    async def obter_grupo_permissoes(id_grupo: int, prefixo: str | None = None) -> dict[str, Any]:
+        """Obtém um grupo de permissões e os códigos do que os colaboradores
+        dele podem fazer (`GET /tables/privileges/{id}`). Para a lista de grupos
+        usa `listar_tabela_apoio(tabela="grupos_permissao")`. Um grupo pode ter
+        mais de mil códigos: usa `prefixo` para ver só uma área.
+
+        Args:
+            id_grupo: ID do grupo ("id" da lista de grupos).
+            prefixo: só os códigos desta área, com tudo o que está abaixo dela
+                (ex. "entidades" ou "entidades:prospect").
+
+        Returns:
+            "id", "descricao", "total_permissoes" (do grupo todo),
+            "permissoes" (códigos por área, ex. "entidades:prospect:delete";
+            no máximo 500; "all" = acesso total, "none" = nenhum) e
+            "encontradas" (quantas correspondem ao `prefixo`).
+
+        Erros:
+            404 se o grupo não existir.
+        """
+        grupo = await _ler_grupo(id_grupo)
+        todas = [str(codigo) for codigo in grupo.get("privs") or []]
+        area = (prefixo or "").strip().rstrip(":")
+        escolhidas = [c for c in todas if not area or c == area or c.startswith(f"{area}:")]
+        return {
+            "id": grupo.get("id"),
+            "descricao": grupo.get("description"),
+            "total_permissoes": len(todas),
+            "encontradas": len(escolhidas),
+            "permissoes": escolhidas[:_MAX_PERMISSOES_RESPOSTA],
+        }
+
+    @mcp.tool()
+    async def criar_grupo_permissoes(
+        descricao: str, permissoes: list[str], confirm: bool = False
+    ) -> dict[str, Any]:
+        """Cria um grupo de permissões (`POST /tables/privileges`), para depois
+        o dar a colaboradores com `atualizar_colaborador`. A API não apaga
+        grupos: por omissão (`confirm=False`) só simula; mostra o nome e as
+        permissões ao utilizador e só depois repete com `confirm=True`.
+
+        Args:
+            descricao: nome do grupo (3 caracteres ou mais).
+            permissoes: códigos a dar, tal como aparecem num grupo existente
+                (`obter_grupo_permissoes`), ex. ["entidades",
+                "entidades:prospect"]. A API não verifica se um código existe.
+                "all" dá acesso total.
+            confirm: `False` (omissão) só simula; `True` cria o grupo.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido" e, se as permissões
+            incluírem "all" ou "none", "aviso_acesso_total" ou
+            "aviso_sem_acesso". Com `confirm=True`: "id",
+            "descricao" e "total_permissoes" do grupo criado.
+
+        Erros:
+            ValueError se faltarem permissões ou o nome for curto; 403 se o
+            utilizador não puder gerir grupos de permissões.
+        """
+        nome = descricao.strip()
+        if len(nome) < 3:
+            raise ValueError("descricao tem de ter pelo menos 3 caracteres.")
+        codigos = _codigos_permissao(permissoes, "permissoes")
+        if not codigos:
+            raise ValueError('Indica pelo menos uma permissão ("none" para um grupo sem acessos).')
+        dados = {"description": nome, "privs": codigos}
+        if not confirm:
+            return simular_escrita(
+                f"criar o grupo de permissões '{nome}' com {len(codigos)} permissão(ões)",
+                "POST", "/tables/privileges", dados, **_aviso_permissoes(codigos),
+            )
+        grupo = ((await client.post("/tables/privileges", json=dados)) or {}).get("data") or {}
+        return {
+            "id": grupo.get("id"),
+            "descricao": grupo.get("description"),
+            "total_permissoes": len(grupo.get("privs") or []),
+        }
+
+    @mcp.tool()
+    async def atualizar_grupo_permissoes(
+        id_grupo: int,
+        descricao: str | None = None,
+        adicionar: list[str] | None = None,
+        retirar: list[str] | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Muda o nome ou as permissões de um grupo (`PATCH
+        /tables/privileges/{id}`). Afeta todos os colaboradores do grupo.
+        Indica só o que muda: a tool lê as permissões atuais e mantém as
+        restantes. Por omissão (`confirm=False`) só simula; mostra o que entra
+        e o que sai ao utilizador e só depois repete com `confirm=True`. Para
+        mudar o grupo de um só colaborador usa `atualizar_colaborador`.
+
+        Args:
+            id_grupo: ID do grupo ("id" de
+                `listar_tabela_apoio(tabela="grupos_permissao")`).
+            descricao: nome novo (3 caracteres ou mais).
+            adicionar: códigos a dar, tal como aparecem num grupo existente
+                (`obter_grupo_permissoes`). A API não verifica se um código
+                existe. "all" dá acesso total.
+            retirar: códigos a tirar. Cada um tira só esse código, não os que
+                estão abaixo dele: indica-os todos.
+            confirm: `False` (omissão) só simula; `True` altera o grupo.
+
+        Returns:
+            "id", "descricao", "adicionadas" e "retiradas" (o que muda de
+            facto) e "total_permissoes" (como fica). Na simulação, também
+            "simulacao", "aviso" e, se entrar "all" ou "none",
+            "aviso_acesso_total" ou "aviso_sem_acesso".
+
+        Erros:
+            404 se o grupo não existir. ValueError se nada mudar, se um código
+            a retirar não estiver no grupo, ou se o grupo ficasse vazio.
+        """
+        novas = _codigos_permissao(adicionar, "adicionar")
+        a_retirar = _codigos_permissao(retirar, "retirar")
+        nome = descricao.strip() if descricao is not None else None
+        if nome is not None and len(nome) < 3:
+            raise ValueError("descricao tem de ter pelo menos 3 caracteres.")
+        if set(novas) & set(a_retirar):
+            raise ValueError(
+                f"Os mesmos códigos em adicionar e retirar: {sorted(set(novas) & set(a_retirar))}."
+            )
+        grupo = await _ler_grupo(id_grupo)
+        atuais = [str(codigo) for codigo in grupo.get("privs") or []]
+        em_falta = [codigo for codigo in a_retirar if codigo not in atuais]
+        if em_falta:
+            raise ValueError(f"O grupo {id_grupo} não tem estas permissões, para as retirar: {em_falta}.")
+        entram = [codigo for codigo in novas if codigo not in atuais]
+        if entram and _SEM_PERMISSOES in atuais and _SEM_PERMISSOES not in a_retirar:
+            a_retirar.append(_SEM_PERMISSOES)
+        finais = [codigo for codigo in atuais if codigo not in a_retirar] + entram
+        mudam = bool(entram or a_retirar)
+        dados: dict[str, Any] = {}
+        if nome is not None and nome != grupo.get("description"):
+            dados["description"] = nome
+        if mudam:
+            if not finais:
+                raise ValueError(
+                    'O grupo ficava sem permissões. Para lhe tirar todos os acessos, usa adicionar=["none"].'
+                )
+            # A API substitui a lista inteira: vai sempre completa.
+            dados["privs"] = finais
+        if not dados:
+            raise ValueError(f"Nada a alterar no grupo {id_grupo}: já está assim.")
+        resumo = {
+            "id": id_grupo,
+            "descricao": dados.get("description", grupo.get("description")),
+            "adicionadas": entram,
+            "retiradas": a_retirar,
+            "total_permissoes": len(finais),
+        }
+        if not confirm:
+            return {
+                "simulacao": True,
+                "aviso": (
+                    "Nenhuma alteração foi feita. Isto é uma simulação de: alterar o grupo de "
+                    f"permissões {id_grupo} ('{grupo.get('description')}'), que afeta todos os "
+                    "colaboradores dele. Mostra-a ao utilizador e só depois repete com confirm=True."
+                ),
+                **resumo,
+                **_aviso_permissoes(entram),
+            }
+        await client.patch(f"/tables/privileges/{id_grupo}", json=dados)
+        return resumo
