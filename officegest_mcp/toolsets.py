@@ -21,6 +21,7 @@ GRUPOS: dict[str, tuple[str, ...]] = {
     "rh": ("hr",),
     "contabilidade": ("contabilidade",),
     "anexos": ("anexos",),
+    "dms": ("dms",),
     "utils": ("utils", "permissoes", "parametros", "external_agent"),
     "drive360": ("drive360",),
     "tabelas": ("tabelas",),
@@ -43,17 +44,19 @@ DESCRICOES: dict[str, str] = {
     "clientes": "Clientes: pesquisa, ficha, moradas, contactos, saldo, dívidas, preços e histórico.",
     "entidades": "Fornecedores, colaboradores, prospects, comerciais e contactos.",
     "stock": "Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.",
-    "compras": "Documentos e rascunhos de compra; relatórios de compras e do que devemos.",
+    "compras": "Documentos e rascunhos de compra, anulações, correspondência de tipos; "
+    "relatórios de compras e do que devemos.",
     "vendas": "Documentos de venda, recibos, rascunhos, anulações e relatórios de vendas, "
     "margem e objetivos.",
     "crm": "Marcações CRM, categorias, tipos de tarefa, oportunidades e plano de atividades.",
     "oficina": "Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções "
     "e relatórios de oficina.",
-    "rh": "Férias e ausências de colaboradores.",
+    "rh": "Férias, ausências e horários de trabalho de colaboradores.",
     "contabilidade": "Centros de custo.",
     "anexos": "Anexos e categorias de anexos.",
+    "dms": "Gestão documental: ficheiros PDF, pastas, aprovações, indexação e regras de arquivo.",
     "utils": "Dados da empresa, licença, parâmetros de cada módulo, email/SMS, dashboard, "
-    "permissões e agente externo.",
+    "permissões, perfil do utilizador e agente externo.",
     "drive360": "Definições Drive360.",
     "tabelas": "Tabelas de apoio (países, IVA, pagamentos, séries, motivos, estados...).",
     "ecoauto": "EcoAuto: processos de abate e desmantelamento de viaturas, peças e checklists.",
@@ -73,7 +76,7 @@ CONTEUDO: dict[str, str] = {
     "clientes": "procurar cliente por NIF/nome, listar clientes com filtros, ficha, moradas, "
     "contactos (telefones, emails, principal), "
     "saldo, dívidas e dias de atraso, conta corrente, preços especiais, vendas mensais e "
-    "artigos mais comprados de um cliente, campos extra",
+    "artigos mais comprados de um cliente, campos extra, campos obrigatórios para criar",
     "entidades": "fornecedores (procurar, ficha, criar, eliminar), colaboradores e "
     "funcionários, grupos de permissões (ver, criar, alterar), prospects/leads, comerciais e "
     "zonas, contactos",
@@ -82,13 +85,15 @@ CONTEUDO: dict[str, str] = {
     "stock por armazém, armazéns, preço de um artigo para um cliente, campanhas de "
     "preço e regra de preço por classificação, famílias, marcas e unidades de artigos, "
     "movimentos de stock (consultar e registar entradas/saídas/transferências), inventários, "
-    "códigos de barras e etiquetas, campos extra de artigo (ligar grupo, preencher), "
+    "códigos de barras (principal e secundários) e etiquetas, fornecedores do artigo "
+    "(associar, referência e preço de compra, retirar), campos extra de artigo (ligar grupo, preencher), "
     "listar artigos com filtros, tabela de preços, montar/desmontar kits e componentes, "
     "criar/alterar artigos em lote, linhas de contagens de stock, TecDoc (equivalentes)",
     "compras": "documentos e rascunhos de compra (completos ou simplificados), encomendas e linhas por entregar de um "
     "fornecedor, dar linhas de encomenda como entregues, faturas de fornecedores por pagar, "
     "a quem devemos, total comprado, totais de compras por fornecedor/família/artigo/"
-    "tipo de documento, ler uma fatura de fornecedor em PDF por OCR",
+    "tipo de documento, ler uma fatura de fornecedor em PDF por OCR, anular documentos e "
+    "recibos de compra, correspondência entre o tipo do documento do fornecedor e o tipo de compra",
     "vendas": "faturas, orçamentos, notas de crédito, recibos e rascunhos (criar, ler, "
     "anular, mudar estado), pagamentos pendentes, picking; relatórios de vendas, margem, "
     "objetivos, top clientes, artigos mais vendidos, artigos vendidos por período/cliente/"
@@ -105,21 +110,29 @@ CONTEUDO: dict[str, str] = {
     "intervenções, picagens e tempos, notas, imagens, checklists, OS com orçamento "
     "recusado ou por aprovar), agenda e marcações "
     "de oficina (criar, alterar, ligar a OS, várias de uma vez por grupo de intervenções, "
-    "propor horários onde o trabalho cabe), receções e "
+    "propor horários onde o trabalho cabe, converter marcação CRM em marcação de oficina), "
+    "eventos internos da agenda (reuniões, formações, bloqueios), receções e "
     "entregas, mecânicos (livres, ocupação, capacidade e tempo marcado por departamento), "
     "viaturas em parque, OS faturadas, horas "
-    "vs. objetivo por mecânico, marcas atendidas, alertas de inspeção/IUC/seguro/"
+    "vs. objetivo por mecânico, rentabilidade por mecânico, intervenções mais feitas e mais "
+    "rentáveis, faturado por marca, marcas atendidas, categorias e campos obrigatórios de "
+    "viatura, alertas de inspeção/IUC/seguro/"
     "manutenção, sinistros (consultar e registar), processos, marcas/modelos/combustíveis "
     "de viatura (consultar, criar, alterar), gerações de viatura, definições da agenda, "
     "foto de viatura, ler matrícula de uma foto, câmara de matrículas, Brightmotive",
     "rh": "férias e ausências de colaboradores; marcar e desmarcar dias de férias, registar "
-    "e apagar ausências (faltas, baixas)",
+    "e apagar ausências (faltas, baixas), horários de trabalho (criar, alterar, atribuir, "
+    "horário em vigor de cada colaborador num dia)",
     "contabilidade": "centros de custo",
     "anexos": "anexos gerais (ficheiros) e categorias de anexo",
+    "dms": "gestão documental (DMS): faturas recebidas por email/FTP na caixa de entrada, "
+    "arquivar PDFs em pastas, ligar a documentos de compra ou criar a compra a partir do PDF, "
+    "ler o QR fiscal, pedidos de aprovação e de conhecimento (o que tenho para aprovar), "
+    "tabelas de indexação, modelos de leitura OCR e regras de arquivo",
     "utils": "dados e logótipo da empresa, licença e módulos ativos, utilizadores "
     "ligados, parâmetros (ler e alterar a configuração de cada módulo), enviar email ou "
     "SMS, dashboard e widgets (do colaborador e da empresa), POS, variáveis de decisão, "
-    "permissões do agente, novidades",
+    "permissões do agente, novidades, perfil do utilizador ligado (dados, foto)",
     "drive360": "definições da integração Drive360 (fotografia 360º de viaturas)",
     "tabelas": "países, IVA, condições e métodos de pagamento, séries, tipos e estados "
     "de documento, motivos de anulação, contas bancárias e saldos, detalhe de um registo, "

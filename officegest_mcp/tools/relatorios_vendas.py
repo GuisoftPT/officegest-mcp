@@ -555,6 +555,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_comercial: int | None = None,
         id_colaborador: int | None = None,
         nif_cliente: str | None = None,
+        marcas: list[str] | None = None,
+        tipos_artigo: list[Literal["N", "S", "O"]] | None = None,
     ) -> dict[str, Any]:
         """Linhas de artigo vendidas num período — uma por linha de documento,
         com documento, cliente, artigo, quantidade e total sem IVA (`GET
@@ -598,6 +600,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_colaborador: só documentos emitidos por este colaborador (ver
                 `procurar_colaboradores`).
             nif_cliente: só documentos com este NIF de faturação.
+            marcas: só artigos destas marcas (códigos, ver
+                `listar_marcas_artigo`).
+            tipos_artigo: só estes tipos de artigo: "N" (normal/produto), "S"
+                (serviço), "O" (outros).
 
         Returns:
             {"linhas": [{"document_type", "document_number", "date",
@@ -626,6 +632,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         )
         if numero_documento is not None:
             params["document_number"] = numero_documento
+        if marcas:
+            params["filter[brands][]"] = marcas
+        if tipos_artigo:
+            params["filter[article_types][]"] = tipos_artigo
         params["limit"] = limit or 100
         if page is not None:
             params["page"] = page

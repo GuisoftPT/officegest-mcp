@@ -11,11 +11,15 @@ from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 
+from .. import audit
 from ..client import OfficegestClient
 from ..errors import OfficegestNotFoundError
 from . import _agregados as agregados
 from ._shared import (
     aviso_linhas_criadas,
+    executar_eliminacao,
+    obter_ou_404,
+    registar_tools_eliminacao,
     distinguir_linhas_repetidas,
     linhas_simplificadas,
     acrescentar_dias_atraso,
@@ -58,35 +62,59 @@ def _numero_linha(valor: Any, campo: str, indice: int) -> Decimal:
     return numero
 
 
-# Nomes de campo de linha do manual atual que `POST /purchases/documents` ainda
-# não conhece (ignora-os sem erro): a tool converte-os nos que a API usa.
-_NOMES_LINHA_COMPRA = {
-    "article_id": "idarticle",
-    "selling_price": "sellingprice",
+# Nomes de campo de linha: a tool aceita os dois e envia o da rota. Os
+# nomes antigos deixam de ser aceites pela API a 2027-02-28; nos rascunhos o
+# IVA continua a ser "vatid".
+_NOMES_LINHA_DOCUMENTO = {
+    "idarticle": "article_id",
+    "sellingprice": "selling_price",
+    "vatid": "vat_id",
+    "vat_exemption_code": "re",
+}
+_NOMES_LINHA_RASCUNHO = {
+    "idarticle": "article_id",
+    "sellingprice": "selling_price",
+    "sellingpricewvat": "selling_price_with_vat",
     "vat_id": "vatid",
     "vat_exemption_code": "re",
 }
+# Campos de cabeçalho com nome novo (o antigo, em `extra`, é convertido).
+_NOMES_CABECALHO = {"paymentmethod": "payment_method"}
 
 
 # Campos de cabeçalho que `POST /purchases/documents/{tipo}` e `POST
 # /purchases/drafts/{tipo}` guardam; os restantes perdem-se sem erro, por isso
 # a tool recusa-os em vez de dizer que os gravou.
 _EXTRA_DOCUMENTO_COMPRA = frozenset({
-    "date", "discount", "discount2", "paymentmethod", "currency", "observations",
+    "date", "discount", "discount2", "payment_method", "currency", "observations",
     "campaigncode", "businessopportunity", "teccom_status", "relation",
     "address_invoice_id", "address_delivery_id", "address_ent_id",
 })
 _EXTRA_RASCUNHO_COMPRA = frozenset({
-    "serie", "date", "discount", "discount2", "paymentmethod", "currency",
+    "serie", "date", "discount", "discount2", "payment_method", "currency",
     "deliverymode", "observations", "vehicle",
 })
 # Nomes que o agente pode tentar e que a API ainda não conhece nestas rotas.
 _SUGESTOES_EXTRA_COMPRA = {
-    "payment_method": "paymentmethod",
     "number_on_supplier": "numero_documento_fornecedor",
     "numberonsupplier": "numero_documento_fornecedor",
     "supplier_id": "id_fornecedor",
+    "idcustomer": "id_fornecedor",
+    "idsupplier": "id_fornecedor",
 }
+
+
+def _converter_extra(extra: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Passa os nomes antigos de cabeçalho em `extra` para os novos."""
+    if not extra:
+        return extra
+    convertido: dict[str, Any] = {}
+    for chave, valor in extra.items():
+        nova = _NOMES_CABECALHO.get(chave, chave)
+        if nova in convertido and convertido[nova] != valor:
+            raise ValueError(f"extra tem '{chave}' e '{nova}' com valores diferentes; indica só '{nova}'.")
+        convertido[nova] = valor
+    return convertido
 
 
 def _recusar_extra_ignorado(
@@ -126,25 +154,28 @@ def _como_numero(valor: Decimal) -> int | float:
     return int(valor) if valor == valor.to_integral_value() else float(valor)
 
 
-def _preparar_linhas(linhas: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Converte `quantity`/`sellingprice` em números e mantém as linhas
-    repetidas (`distinguir_linhas_repetidas`). Devolve as linhas e o aviso
-    para a resposta."""
+def _preparar_linhas(
+    linhas: list[dict[str, Any]], nomes: dict[str, str]
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Passa os nomes de campo para os da rota (`nomes`), converte
+    `quantity`/`selling_price` em números e mantém as linhas repetidas
+    (`distinguir_linhas_repetidas`). Devolve as linhas e o aviso para a
+    resposta."""
     convertidas: list[dict[str, Any]] = []
     linhas = normalizar_series_lote(linhas, "serialnumbers", "lote")
     for indice, original in enumerate(linhas, start=1):
         linha = dict(original)
-        for novo, atual in _NOMES_LINHA_COMPRA.items():
-            if novo in linha:
-                valor = linha.pop(novo)
-                if atual in linha and linha[atual] != valor:
+        for outro, enviado in nomes.items():
+            if outro in linha:
+                valor = linha.pop(outro)
+                if enviado in linha and linha[enviado] != valor:
                     raise ValueError(
-                        f"Linha {indice}: '{novo}' e '{atual}' têm valores diferentes; indica só '{atual}'."
+                        f"Linha {indice}: '{outro}' e '{enviado}' têm valores diferentes; indica só '{enviado}'."
                     )
-                linha[atual] = valor
+                linha[enviado] = valor
         if linha.get("re") is not None:
             linha["re"] = str(linha["re"]).strip()
-        for campo in ("quantity", "sellingprice"):
+        for campo in ("quantity", "selling_price", "selling_price_with_vat"):
             if linha.get(campo) is not None:
                 linha[campo] = _como_numero(_numero_linha(linha[campo], campo, indice))
         convertidas.append(linha)
@@ -154,7 +185,7 @@ def _preparar_linhas(linhas: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
 def _total_sem_iva(linhas: list[dict[str, Any]]) -> float:
     total = sum(
         (
-            Decimal(str(linha.get("quantity") or 0)) * Decimal(str(linha.get("sellingprice") or 0))
+            Decimal(str(linha.get("quantity") or 0)) * Decimal(str(linha.get("selling_price") or 0))
             for linha in linhas
         ),
         Decimal(0),
@@ -216,18 +247,18 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 fornecedor, "CD" fatura/recibo, "NCF" nota de crédito.
             numero_documento_fornecedor: número do documento tal como
                 emitido pelo fornecedor. Obrigatório.
-            linhas: lista de linhas com `idarticle` (referência), `quantity`
-                e `sellingprice` (preço unitário SEM IVA), ex.
-                `[{"idarticle": "REF-001", "quantity": 2, "sellingprice": 10.5}]`;
+            linhas: lista de linhas com `article_id` (referência), `quantity`
+                e `selling_price` (preço unitário SEM IVA), ex.
+                `[{"article_id": "REF-001", "quantity": 2, "selling_price": 10.5}]`;
                 números ou texto com vírgula ("2,5"). Opcionais: `discount` e
-                `discount2` (%), `vatid` (taxa de IVA; omitida = a do artigo),
+                `discount2` (%), `vat_id` (taxa de IVA; omitida = a do artigo),
                 `re` (motivo de isenção, de `listar_tabela_apoio`),
                 `serialnumbers`, `lote`, `number_ori`/`type_ori`/`line_ori`
                 (ver acima).
             extra: campos do cabeçalho: "date" (do fornecedor,
                 "AAAA-MM-DD"; sem ela fica a de hoje, e noutro formato o
                 documento não aparece em `relatorio_documentos_compra`),
-                "discount", "discount2", "paymentmethod", "currency",
+                "discount", "discount2", "payment_method", "currency",
                 "observations", "relation", "address_invoice_id",
                 "address_delivery_id", "address_ent_id", "campaigncode",
                 "businessopportunity", "teccom_status". A série não se
@@ -246,11 +277,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             quantidade ou preço não for número, as séries não baterem com a
             quantidade ou `extra` tiver campos que a API não guarda.
         """
+        extra = _converter_extra(extra)
         _recusar_extra_ignorado(extra, _EXTRA_DOCUMENTO_COMPRA, "num documento de compra")
-        linhas_envio, repetidas = _preparar_linhas(linhas)
+        linhas_envio, repetidas = _preparar_linhas(linhas, _NOMES_LINHA_DOCUMENTO)
         dados: dict[str, Any] = {
-            "idcustomer": id_fornecedor,
-            "numberonsupplier": numero_documento_fornecedor,
+            "supplier_id": id_fornecedor,
+            "number_on_supplier": numero_documento_fornecedor,
             "lines": linhas_envio,
         }
         mesclar_extra(dados, extra)
@@ -302,14 +334,15 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 `listar_tipos_documento_compra`).
             numero_documento_fornecedor: número do documento tal como
                 emitido pelo fornecedor. Obrigatório.
-            linhas: lista de linhas, cada uma com `idarticle`, `quantity`
-                e `sellingprice` (preço unitário sem IVA). Opcionais:
+            linhas: lista de linhas, cada uma com `article_id`, `quantity`
+                e `selling_price` (preço unitário sem IVA) ou
+                `selling_price_with_vat`. Opcionais:
                 `discount` a `discount5` (%), `vatid`, `re`, `lote`,
                 `extradescription`, `number_ori`/`type_ori`/`line_ori`. Os
                 números de série não ficam no rascunho.
             extra: campos opcionais do cabeçalho; a API só aceita "serie",
                 "date" ("AAAA-MM-DD"), "discount", "discount2",
-                "paymentmethod", "currency", "deliverymode", "observations"
+                "payment_method", "currency", "deliverymode", "observations"
                 e "vehicle"; outros campos são recusados.
             confirm: `False` (omissão) só simula; `True` cria o rascunho.
 
@@ -325,12 +358,11 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             válido. ValueError se uma quantidade ou um preço não for um
             número, ou se `extra` tiver campos que a API não guarda.
         """
+        extra = _converter_extra(extra)
         _recusar_extra_ignorado(extra, _EXTRA_RASCUNHO_COMPRA, "num rascunho de compra")
-        linhas_envio, repetidas = _preparar_linhas(linhas)
-        # Nos rascunhos o número do fornecedor chama-se "number_on_supplier"
-        # (nos documentos é "numberonsupplier"); outro nome perde-se sem erro.
+        linhas_envio, repetidas = _preparar_linhas(linhas, _NOMES_LINHA_RASCUNHO)
         dados: dict[str, Any] = {
-            "idsupplier": id_fornecedor,
+            "supplier_id": id_fornecedor,
             "number_on_supplier": numero_documento_fornecedor,
             "lines": linhas_envio,
         }
@@ -500,7 +532,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         Erros:
             422 se o fornecedor ou o armazém não existirem.
         """
-        corpo: dict[str, Any] = {"idcustomer": str(id_fornecedor), "warehouse": str(id_armazem)}
+        corpo: dict[str, Any] = {"supplier_id": str(id_fornecedor), "warehouse": str(id_armazem)}
         if data_inicio is not None:
             validar_data_iso(data_inicio, "data_inicio")
             corpo["start_date"] = data_inicio
@@ -740,6 +772,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         incluir_anulados: bool = False,
         limit: int | None = None,
         page: int | None = None,
+        marcas: list[str] | None = None,
+        tipos_artigo: list[Literal["N", "S", "O"]] | None = None,
     ) -> dict[str, Any]:
         """Linhas de artigo dos documentos de compra de um período — artigo,
         quantidade, preço unitário, totais e família, uma entrada por linha
@@ -771,6 +805,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 (omissão: ficam de fora).
             limit: linhas por página (50 por omissão, até 250).
             page: número da página, a partir de 1.
+            marcas: só artigos destas marcas (códigos, ver
+                `listar_marcas_artigo`).
+            tipos_artigo: só estes tipos de artigo: "N" (normal/produto), "S"
+                (serviço), "O" (outros).
 
         Returns:
             {"linhas": [{"document_type", "document_name", "document_number",
@@ -790,6 +828,10 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         )
         if artigos:
             params["filter[articles][]"] = artigos
+        if marcas:
+            params["filter[brands][]"] = marcas
+        if tipos_artigo:
+            params["filter[article_types][]"] = tipos_artigo
         _filtros_extra_compras(params, serie, id_colaborador, matricula, nif, referencia)
         linhas, meta = await _lista_paginada("/purchases/reports/articles-by-document", params)
         return {
@@ -1232,3 +1274,321 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "total": response.get("meta", {}).get("total"),
             "truncado": len(faturas) >= min(limit or 25, 100),
         }
+
+    async def _documento_compra(tipo: str, numero: int | str) -> tuple[int, dict[str, Any] | None]:
+        """Número interno e cabeçalho (do relatório) de um documento de
+        compra indicado pelo número interno ou pelo legível ("FAF 1/2")."""
+        texto = str(numero).strip()
+        if texto.isdigit():
+            return int(texto), None
+        response = await client.get(
+            "/purchases/reports/documents", params={"filter[document_number]": texto}
+        )
+        encontrados = [
+            d for d in response.get("data", []) or []
+            if isinstance(d, dict) and str(d.get("document_type", "")).upper() == tipo.upper()
+        ]
+        if not encontrados:
+            raise OfficegestNotFoundError(
+                status_code=404,
+                message=f"Não existe documento de compra '{texto}' do tipo '{tipo}'.",
+                endpoint="/purchases/reports/documents",
+            )
+        return int(encontrados[0]["number"]), encontrados[0]
+
+    async def _anular_compra(
+        rota: str, acao: str, descricao: str, tipo: str, numero: int | str,
+        motivo: str | None, motivo_id: int | None, confirm: bool,
+    ) -> dict[str, Any]:
+        if motivo is not None and motivo_id is not None:
+            raise ValueError("Passa só um de 'motivo' (texto livre) ou 'motivo_id', não os dois.")
+        if motivo is not None and len(motivo) > 50:
+            raise ValueError("'motivo' tem no máximo 50 caracteres.")
+        interno, cabecalho = await _documento_compra(tipo, numero)
+        endpoint = f"/purchases/{rota}/{tipo}/{interno}/cancel"
+        corpo: dict[str, Any] = {}
+        if motivo is not None:
+            corpo["reason"] = motivo
+        if motivo_id is not None:
+            corpo["reason_id"] = motivo_id
+        if not confirm:
+            extra_sim: dict[str, Any] = {"documento_atual": cabecalho} if cabecalho else {}
+            return simular_escrita(f"anular {descricao} {tipo} {interno}", "PATCH", endpoint, corpo, **extra_sim)
+        resposta = await client.patch(endpoint, json=corpo)
+        mensagem = None
+        if isinstance(resposta, dict):
+            dados = resposta.get("data")
+            mensagem = (dados if isinstance(dados, dict) else resposta).get("message")
+        audit.registar(
+            acao,
+            utilizador_id=await client.ensure_user_id(),
+            detalhe={"tipo": tipo, "numero": interno, "mensagem": mensagem},
+        )
+        return {"anulado": True, "numero": interno, "mensagem": mensagem}
+
+    async def anular_documento_compra(
+        tipo: str,
+        numero: int | str,
+        motivo: str | None = None,
+        motivo_id: int | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Anula um documento de compra (fatura de fornecedor, guia, nota
+        de crédito...) (`PATCH /purchases/documents/{tipo}/{numero}/cancel`):
+        fica com "state" "ANU" e o motivo; nada é apagado. A conta do
+        fornecedor, o stock e os números de série revertem como na anulação
+        feita na aplicação. Não há forma de desfazer. Para recibos de
+        fornecedor, usa `anular_recibo_compra`.
+
+        Por omissão (`confirm=False`) só simula; mostra a simulação ao
+        utilizador e repete com `confirm=True`.
+
+        Args:
+            tipo: código do tipo de documento de compra (ex. "FAF"; ver
+                `listar_tipos_documento_compra`).
+            numero: número interno (campo "number" de
+                `relatorio_documentos_compra`) ou o legível tal como aparece
+                na aplicação (ex. "FAF 1/2").
+            motivo: justificação em texto livre (até 50 caracteres); um texto
+                novo fica no catálogo de motivos. Opcional.
+            motivo_id: ID de um motivo de anulação existente (ver
+                `listar_motivos_documento(para_anulacao=True)`); preferível a
+                `motivo`. Sem nenhum dos dois, anula sem motivo.
+            confirm: `False` (omissão) só simula; `True` anula a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido" e "documento_atual"
+            (quando indicaste o número legível). Com `confirm=True`:
+            {"anulado", "numero", "mensagem"}.
+
+        Erros:
+            404 se o tipo ou o documento não existirem. 422 se já estiver
+            anulado, for uma encomenda a fornecedor (EF), estiver lançado na
+            contabilidade, pago, com custos imputados, enviado para o WMS ou
+            com documentos associados (a mensagem diz qual).
+        """
+        return await _anular_compra(
+            "documents", "anular_documento_compra", "o documento de compra",
+            tipo, numero, motivo, motivo_id, confirm,
+        )
+
+    async def anular_recibo_compra(
+        tipo: str,
+        numero: int | str,
+        motivo: str | None = None,
+        motivo_id: int | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Anula um recibo de fornecedor (ex. "RF") (`PATCH
+        /purchases/receipts/{tipo}/{numero}/cancel`): fica com "state" "ANU",
+        nada é apagado, e a conta do fornecedor reverte como na anulação feita
+        na aplicação. O motivo não fica guardado no recibo. Não há forma de
+        desfazer. Para faturas e outros documentos de compra, usa
+        `anular_documento_compra`.
+
+        Por omissão (`confirm=False`) só simula; mostra a simulação ao
+        utilizador e repete com `confirm=True`.
+
+        Args:
+            tipo: código do tipo de recibo de fornecedor (ex. "RF").
+            numero: número interno (campo "number" de
+                `relatorio_documentos_compra`) ou o legível (ex. "RF 1/3").
+            motivo: justificação em texto livre (até 50 caracteres). Opcional.
+            motivo_id: ID de um motivo de anulação existente (ver
+                `listar_motivos_documento(para_anulacao=True)`).
+            confirm: `False` (omissão) só simula; `True` anula a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido" e "documento_atual"
+            (quando indicaste o número legível). Com `confirm=True`:
+            {"anulado", "numero", "mensagem"}.
+
+        Erros:
+            404 se o tipo não for de recibo ou o recibo não existir. 422 se já
+            estiver anulado, lançado na contabilidade ou com documentos
+            associados.
+        """
+        return await _anular_compra(
+            "receipts", "anular_recibo_compra", "o recibo de fornecedor",
+            tipo, numero, motivo, motivo_id, confirm,
+        )
+
+    _ROTA_CORRESPONDENCIAS = "/tables/purchase-document-type-mappings"
+
+    @mcp.tool()
+    async def listar_correspondencias_tipo_compra(
+        tipo_origem: str | None = None,
+        tipo_destino: str | None = None,
+        id_fornecedor: int | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
+        """Correspondências entre o tipo de documento do fornecedor (o que
+        vem no e-Fatura ou no documento recebido, ex. "FT") e o tipo de
+        documento de compra em que é lançado (ex. "FAF"), por fornecedor ou
+        para todos (`GET /tables/purchase-document-type-mappings`). Inclui as
+        gravadas no painel do e-Fatura, que podem ter vários destinos para a
+        mesma origem e fornecedor.
+
+        Args:
+            tipo_origem: só esta origem (tipo do documento do fornecedor).
+            tipo_destino: só este tipo de compra de destino.
+            id_fornecedor: só as deste fornecedor.
+            limit: registos por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
+        Returns:
+            {"correspondencias": [{"id" (texto, usado nas outras tools),
+            "origin_document_type", "destination_document_type",
+            "destination_document_name", "supplier_id" (vazio = todos os
+            fornecedores), "supplier_name", "accounting_article_id",
+            "accounting_article_name"}], "tem_mais"}.
+        """
+        params = {
+            chave: valor for chave, valor in (
+                ("origin_document_type", tipo_origem), ("destination_document_type", tipo_destino),
+                ("supplier_id", id_fornecedor), ("limit", limit), ("page", page),
+            ) if valor is not None
+        }
+        response = await client.get(_ROTA_CORRESPONDENCIAS, params=params)
+        return {
+            "correspondencias": response.get("data", []),
+            "tem_mais": response.get("meta", {}).get("has_more"),
+        }
+
+    @mcp.tool()
+    async def obter_correspondencia_tipo_compra(id_correspondencia: str) -> dict[str, Any]:
+        """Uma correspondência de tipo de documento de compra pelo "id" (`GET
+        /tables/purchase-document-type-mappings/{id}`).
+
+        Args:
+            id_correspondencia: "id" de `listar_correspondencias_tipo_compra`.
+
+        Returns:
+            {"id", "origin_document_type", "destination_document_type",
+            "destination_document_name", "supplier_id", "supplier_name",
+            "accounting_article_id", "accounting_article_name"}.
+
+        Erros:
+            404 se não existir (o "id" muda quando a origem, o destino ou o
+            fornecedor mudam).
+        """
+        return await obter_ou_404(
+            client, f"{_ROTA_CORRESPONDENCIAS}/{id_correspondencia}",
+            f"Não existe a correspondência '{id_correspondencia}' (o id muda quando a "
+            "origem, o destino ou o fornecedor são alterados).",
+        )
+
+    @mcp.tool()
+    async def criar_correspondencia_tipo_compra(
+        tipo_destino: str,
+        tipo_origem: str | None = None,
+        id_fornecedor: int | None = None,
+        id_artigo_contabilistico: str | None = None,
+    ) -> dict[str, Any]:
+        """Cria uma correspondência entre o tipo de documento do fornecedor e
+        o tipo de compra em que é lançado (`POST
+        /tables/purchase-document-type-mappings`). Retira-se com
+        `eliminar_correspondencia_tipo_compra`.
+
+        Args:
+            tipo_destino: tipo de documento de compra de destino (ver
+                `listar_tipos_documento_compra`); tem de mexer na conta
+                corrente e não pode ser um recibo.
+            tipo_origem: tipo do documento do fornecedor (ex. "FT", "FR",
+                "FS", "NC"); omitido, vale para origem não definida.
+            id_fornecedor: só para este fornecedor; omitido, para todos.
+            id_artigo_contabilistico: artigo usado no lançamento.
+
+        Returns:
+            A correspondência criada, com o "id".
+
+        Erros:
+            409 se já existir uma para a mesma origem e fornecedor; 422 se o
+            tipo de destino não for válido.
+        """
+        dados: dict[str, Any] = {"destination_document_type": tipo_destino}
+        if tipo_origem is not None:
+            dados["origin_document_type"] = tipo_origem
+        if id_fornecedor is not None:
+            dados["supplier_id"] = id_fornecedor
+        if id_artigo_contabilistico is not None:
+            dados["accounting_article_id"] = id_artigo_contabilistico
+        response = await client.post(_ROTA_CORRESPONDENCIAS, json=dados)
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    @mcp.tool()
+    async def atualizar_correspondencia_tipo_compra(
+        id_correspondencia: str,
+        tipo_destino: str | None = None,
+        tipo_origem: str | None = None,
+        id_fornecedor: int | None = None,
+        id_artigo_contabilistico: str | None = None,
+    ) -> dict[str, Any]:
+        """Altera uma correspondência de tipo de documento de compra (`PATCH
+        /tables/purchase-document-type-mappings/{id}`); só muda o que
+        enviares. Mudar a origem, o destino ou o fornecedor muda o "id": usa
+        o "id" da resposta daí em diante. Série, centro de custo, tipo de
+        despesa e pasta mantêm-se.
+
+        Args:
+            id_correspondencia: "id" de `listar_correspondencias_tipo_compra`.
+            tipo_destino: novo tipo de compra de destino.
+            tipo_origem: novo tipo do documento do fornecedor.
+            id_fornecedor: novo fornecedor.
+            id_artigo_contabilistico: novo artigo usado no lançamento.
+
+        Returns:
+            A correspondência atualizada, com o "id" (novo, se mudou).
+
+        Erros:
+            404 se não existir; 422 se um valor não for válido. ValueError se
+            não houver nada para alterar.
+        """
+        dados = {
+            chave: valor for chave, valor in (
+                ("destination_document_type", tipo_destino), ("origin_document_type", tipo_origem),
+                ("supplier_id", id_fornecedor), ("accounting_article_id", id_artigo_contabilistico),
+            ) if valor is not None
+        }
+        if not dados:
+            raise ValueError("Indica pelo menos um campo a alterar.")
+        response = await client.patch(f"{_ROTA_CORRESPONDENCIAS}/{id_correspondencia}", json=dados)
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    async def eliminar_correspondencia_tipo_compra(
+        id_correspondencia: str, confirm: bool = False
+    ) -> dict[str, Any]:
+        """Elimina uma correspondência de tipo de documento de compra
+        (`DELETE /tables/purchase-document-type-mappings/{id}`).
+
+        Por omissão (`confirm=False`) só simula e mostra a correspondência;
+        passa `confirm=True` para eliminar.
+
+        Args:
+            id_correspondencia: "id" de `listar_correspondencias_tipo_compra`.
+            confirm: `False` (omissão) só simula; `True` elimina a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido", "registo_atual". Com
+            `confirm=True`: {"eliminado": true}.
+
+        Erros:
+            404 se não existir.
+        """
+        endpoint = f"{_ROTA_CORRESPONDENCIAS}/{id_correspondencia}"
+        atual = await obter_ou_404(
+            client, endpoint, f"Não existe a correspondência '{id_correspondencia}'."
+        )
+        return await executar_eliminacao(
+            client, acao="eliminar_correspondencia_tipo_compra", endpoint=endpoint,
+            descricao=f"eliminar a correspondência de tipo de compra '{id_correspondencia}'",
+            confirm=confirm, registo_atual=atual,
+        )
+
+    registar_tools_eliminacao(mcp, client, eliminar_correspondencia_tipo_compra)
+
+    # Anulações fiscais: só com OFFICEGEST_ALLOW_EMIT (como as das vendas).
+    if client.config.allow_emit:
+        mcp.tool()(anular_documento_compra)
+        mcp.tool()(anular_recibo_compra)

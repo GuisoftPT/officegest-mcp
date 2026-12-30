@@ -252,6 +252,21 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         return Cliente(**response["data"]).model_dump(exclude_none=True)
 
     @mcp.tool()
+    async def listar_campos_obrigatorios_cliente() -> dict[str, Any]:
+        """Campos que a criação de um cliente exige nesta empresa (`GET
+        /entities/customers/required-fields`): nome e país mais os ativados
+        na configuração de campos obrigatórios de clientes, com os nomes da
+        API. Consulta antes de `criar_cliente` para pedir ao utilizador o que
+        falta.
+
+        Returns:
+            {"campos_obrigatorios": ["name", "country_code", ...]}.
+        """
+        response = await client.get("/entities/customers/required-fields")
+        data = response.get("data", {}) if isinstance(response, dict) else {}
+        return {"campos_obrigatorios": data.get("required_fields", [])}
+
+    @mcp.tool()
     async def criar_cliente(
         nome: str,
         nif: str,

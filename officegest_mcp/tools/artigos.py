@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 
+from .. import audit
 from ..client import OfficegestClient
 from ._shared import (
     distinguir_linhas_repetidas,
@@ -1777,8 +1778,9 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         a um fornecedor e com que referência: com `id_fornecedor` e/ou
         `codigo_no_fornecedor`, uma lista vazia quer dizer que o artigo existe mas
         não está associado (ou tem outra referência nesse fornecedor); um artigo
-        que não existe dá 404. Só leitura: a API não permite criar estas
-        associações.
+        que não existe dá 404. Para associar, alterar ou retirar um fornecedor:
+        `criar_fornecedor_artigo`, `atualizar_fornecedor_artigo`,
+        `eliminar_fornecedor_artigo`.
 
         Args:
             id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
@@ -1787,12 +1789,13 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             limit: máximo de fornecedores por página (omissão 50, máximo 250).
             page: número da página, a partir de 1.
             codigo_no_fornecedor: só associações com esta referência exata do
-                artigo no fornecedor (campo "supplier_number_id").
+                artigo no fornecedor (campo "supplier_article_code").
             nome_fornecedor: só fornecedores cujo nome contenha este texto.
 
         Returns:
             "fornecedores": lista de {"supplier_id", "supplier_name",
-            "supplier_number_id" (referência do artigo no fornecedor), "price",
+            "unit", "supplier_article_code" (referência do artigo no
+            fornecedor, quando existe), "price", "agreed_price", "currency_id",
             "discount1" a "discount5", "preferential"} (vazia se não houver).
             "pagina", "por_pagina", "tem_mais".
 
@@ -1801,7 +1804,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         """
         params = _parametros(
             supplier_id=id_fornecedor,
-            supplier_number_id=codigo_no_fornecedor,
+            supplier_article_code=codigo_no_fornecedor,
             limit=limit,
             page=page,
         )
@@ -3475,9 +3478,256 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             **repetidas,
         }
 
+    @mcp.tool()
+    async def listar_codigos_barras_artigo(
+        id_artigo: str, limit: int | None = None, page: int | None = None
+    ) -> dict[str, Any]:
+        """Códigos de barras de um artigo (`GET /stocks/articles/{id}/barcodes`):
+        primeiro o principal ("is_main" true, se o artigo tiver), depois os
+        secundários por ordem. Para procurar um artigo pelo código de barras,
+        usa `procurar_artigos`.
+
+        Args:
+            id_artigo: referência do artigo (ex. "REF-001"), de `procurar_artigos`.
+            limit: códigos por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
+        Returns:
+            {"codigos_barras": [{"barcode", "is_main"}], "tem_mais"}.
+
+        Erros:
+            404 se o artigo não existir.
+        """
+        response = await client.get(
+            f"/stocks/articles/{segmento_artigo(id_artigo)}/barcodes",
+            params=_parametros(limit=limit, page=page),
+        )
+        return {
+            "codigos_barras": response.get("data", []),
+            "tem_mais": response.get("meta", {}).get("has_more"),
+        }
+
+    @mcp.tool()
+    async def adicionar_codigos_barras_artigo(id_artigo: str, codigos: list[str]) -> dict[str, Any]:
+        """Acrescenta códigos de barras secundários a um artigo (`POST
+        /stocks/articles/{id}/barcodes`), com a mesma verificação da ficha do
+        artigo: um código já usado por outro artigo (como referência, código
+        principal ou secundário) é recusado. Todos são verificados antes de
+        gravar: ou ficam todos ou nenhum. Retira-se com
+        `eliminar_codigo_barras_artigo`. O código principal muda-se com
+        `atualizar_artigo` ou `gerar_codigo_barras_artigo`.
+
+        Args:
+            id_artigo: referência do artigo (ex. "REF-001").
+            codigos: um ou mais códigos de barras, ex. ["5601234567890"].
+
+        Returns:
+            {"codigos_barras": [{"barcode", "is_main"}]} com os acrescentados.
+
+        Erros:
+            409 se um código já pertencer a outro artigo. 404 se o artigo não
+            existir. ValueError se a lista vier vazia.
+        """
+        limpos = [str(c).strip() for c in codigos if str(c).strip()]
+        if not limpos:
+            raise ValueError("Indica pelo menos um código de barras em 'codigos'.")
+        corpo: dict[str, Any] = {"barcode": limpos[0]} if len(limpos) == 1 else {"barcodes": limpos}
+        response = await client.post(f"/stocks/articles/{segmento_artigo(id_artigo)}/barcodes", json=corpo)
+        return {"codigos_barras": response.get("data", []) if isinstance(response, dict) else []}
+
+    async def eliminar_codigo_barras_artigo(
+        id_artigo: str, codigo: str, confirm: bool = False
+    ) -> dict[str, Any]:
+        """Retira um código de barras secundário de um artigo (`DELETE
+        /stocks/articles/{id}/barcodes`). O principal não se retira aqui:
+        muda-se na ficha (`atualizar_artigo`).
+
+        Por omissão (`confirm=False`) só simula; passa `confirm=True` para
+        retirar.
+
+        Args:
+            id_artigo: referência do artigo (ex. "REF-001").
+            codigo: o código de barras secundário a retirar (ver
+                `listar_codigos_barras_artigo`).
+            confirm: `False` (omissão) só simula; `True` retira a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido". Com `confirm=True`:
+            {"eliminado": true}.
+
+        Erros:
+            404 se o artigo ou o código não existirem; 422 se for o principal.
+        """
+        codificado = base64.b64encode(codigo.strip().encode()).decode()
+        segmento = segmento_artigo(id_artigo)
+        if not confirm:
+            return await executar_eliminacao(
+                client, acao="eliminar_codigo_barras_artigo",
+                endpoint=f"/stocks/articles/{segmento}/barcodes",
+                descricao=f"retirar o código de barras '{codigo}' do artigo '{id_artigo}'",
+                confirm=False, corpo={"barcode": codigo.strip()},
+            )
+        await client.delete(f"/stocks/articles/{segmento}/barcodes", params={"barcode": codificado})
+        audit.registar(
+            "eliminar_codigo_barras_artigo",
+            utilizador_id=await client.ensure_user_id(),
+            detalhe={"artigo": id_artigo, "codigo": codigo.strip()},
+        )
+        return {"eliminado": True}
+
+    _CAMPOS_FORNECEDOR_ARTIGO = (
+        "unit", "preferential", "supplier_article_code", "supplier_barcode", "price",
+        "agreed_price", "currency_id", "rappel", "min_order_qty", "order_multiple",
+        "supint_stock", "discount1", "discount2", "discount3", "discount4", "discount5",
+    )
+
+    def _dados_fornecedor_artigo(
+        referencia: str | None, preco: float | None, preferencial: bool | None,
+        extra: dict[str, Any] | None, permitidos: tuple[str, ...],
+    ) -> dict[str, Any]:
+        dados = _parametros(supplier_article_code=referencia, price=preco, preferential=preferencial)
+        mesclar_extra(dados, extra)
+        desconhecidos = sorted(set(dados) - set(permitidos))
+        if desconhecidos:
+            raise ValueError(
+                f"Campos não aceites: {desconhecidos}. Aceites: {sorted(permitidos)}."
+            )
+        return dados
+
+    @mcp.tool()
+    async def criar_fornecedor_artigo(
+        id_artigo: str,
+        id_fornecedor: int,
+        referencia_fornecedor: str | None = None,
+        preco: float | None = None,
+        preferencial: bool | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Associa um fornecedor a um artigo (`POST
+        /stocks/articles/{id}/suppliers`), como no separador Fornecedores da
+        ficha do artigo. A unidade é, por omissão, a do artigo e os descontos
+        não indicados ficam 0. Com `preferencial=True`, os outros fornecedores
+        do artigo deixam de ser preferenciais. Altera-se com
+        `atualizar_fornecedor_artigo` e retira-se com `eliminar_fornecedor_artigo`.
+
+        Args:
+            id_artigo: referência do artigo (ex. "REF-001").
+            id_fornecedor: ID do fornecedor ("id" de `procurar_fornecedores`).
+            referencia_fornecedor: referência do artigo no fornecedor.
+            preco: preço de compra (sem IVA).
+            preferencial: True para ficar o fornecedor preferencial.
+            extra: outros campos: "unit", "supplier_barcode", "agreed_price",
+                "currency_id" (ex. "EUR"), "rappel", "min_order_qty",
+                "order_multiple", "supint_stock", "discount1" a "discount5" (%).
+
+        Returns:
+            A associação criada: "supplier_id", "supplier_name", "unit",
+            "preferential", "supplier_article_code", "price", "discount1" a
+            "discount5", etc.
+
+        Erros:
+            409 se o artigo já tiver este fornecedor nesta unidade (usa
+            `atualizar_fornecedor_artigo`). 404 se o artigo não existir; 422
+            se o fornecedor não existir.
+        """
+        dados = _dados_fornecedor_artigo(
+            referencia_fornecedor, preco, preferencial, extra, _CAMPOS_FORNECEDOR_ARTIGO
+        )
+        dados = {"supplier_id": id_fornecedor, **dados}
+        response = await client.post(f"/stocks/articles/{segmento_artigo(id_artigo)}/suppliers", json=dados)
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    @mcp.tool()
+    async def atualizar_fornecedor_artigo(
+        id_artigo: str,
+        id_fornecedor: int,
+        referencia_fornecedor: str | None = None,
+        preco: float | None = None,
+        preferencial: bool | None = None,
+        unidade: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Altera a associação de um fornecedor a um artigo (`PATCH
+        /stocks/articles/{id}/suppliers/{fornecedor}`): só muda o que enviares;
+        um desconto não enviado mantém-se (envia 0 para o limpar). Com
+        `preferencial=True`, os outros fornecedores deixam de ser preferenciais.
+
+        Args:
+            id_artigo: referência do artigo (ex. "REF-001").
+            id_fornecedor: ID do fornecedor associado (ver
+                `listar_fornecedores_artigo`).
+            referencia_fornecedor: nova referência do artigo no fornecedor.
+            preco: novo preço de compra (sem IVA).
+            preferencial: True/False para (des)marcar como preferencial.
+            unidade: unidade da associação; obrigatória só quando o artigo tem
+                este fornecedor em mais de uma unidade.
+            extra: outros campos: "supplier_barcode", "agreed_price",
+                "currency_id", "rappel", "min_order_qty", "order_multiple",
+                "supint_stock", "discount1" a "discount5".
+
+        Returns:
+            A associação atualizada (mesmos campos de `criar_fornecedor_artigo`).
+
+        Erros:
+            404 se o artigo não tiver este fornecedor; 422 se faltar `unidade`
+            quando é precisa. ValueError se não houver nada para alterar.
+        """
+        permitidos = tuple(c for c in _CAMPOS_FORNECEDOR_ARTIGO if c != "unit")
+        dados = _dados_fornecedor_artigo(referencia_fornecedor, preco, preferencial, extra, permitidos)
+        if not dados:
+            raise ValueError("Indica pelo menos um campo a alterar.")
+        params = _parametros(unit=unidade)
+        response = await client.request(
+            "PATCH", f"/stocks/articles/{segmento_artigo(id_artigo)}/suppliers/{id_fornecedor}",
+            params=params or None, json=dados,
+        )
+        corpo = response.json() if response.content else {}
+        return corpo.get("data", {}) if isinstance(corpo, dict) else {}
+
+    async def eliminar_fornecedor_artigo(
+        id_artigo: str, id_fornecedor: int, unidade: str | None = None, confirm: bool = False
+    ) -> dict[str, Any]:
+        """Retira a associação de um fornecedor a um artigo (`DELETE
+        /stocks/articles/{id}/suppliers/{fornecedor}`). O fornecedor e o artigo
+        mantêm-se; só desaparece a referência e o preço desse fornecedor.
+
+        Por omissão (`confirm=False`) só simula; passa `confirm=True` para
+        retirar.
+
+        Args:
+            id_artigo: referência do artigo (ex. "REF-001").
+            id_fornecedor: ID do fornecedor associado.
+            unidade: unidade da associação; obrigatória só quando o artigo tem
+                este fornecedor em mais de uma unidade (só essa é retirada).
+            confirm: `False` (omissão) só simula; `True` retira a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido". Com `confirm=True`:
+            {"eliminado": true}.
+
+        Erros:
+            404 se o artigo não tiver este fornecedor; 422 se faltar `unidade`.
+        """
+        endpoint = f"/stocks/articles/{segmento_artigo(id_artigo)}/suppliers/{id_fornecedor}"
+        descricao = f"retirar o fornecedor {id_fornecedor} do artigo '{id_artigo}'"
+        if not confirm:
+            return await executar_eliminacao(
+                client, acao="eliminar_fornecedor_artigo", endpoint=endpoint,
+                descricao=descricao + (f" (unidade {unidade})" if unidade else ""), confirm=False,
+            )
+        await client.delete(endpoint, params=_parametros(unit=unidade) or None)
+        audit.registar(
+            "eliminar_fornecedor_artigo",
+            utilizador_id=await client.ensure_user_id(),
+            detalhe={"endpoint": endpoint, "unidade": unidade},
+        )
+        return {"eliminado": True}
+
     registar_tools_eliminacao(
         mcp,
         client,
+        eliminar_codigo_barras_artigo,
+        eliminar_fornecedor_artigo,
         eliminar_marca_artigo,
         eliminar_unidade_medida,
         eliminar_artigo,

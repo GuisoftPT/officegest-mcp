@@ -4032,7 +4032,7 @@
  "GET /stocks/articles/{article}/suppliers": {
   "area": "Artigos",
   "descricao": "Lista os fornecedores associados a um artigo, útil para comparar preços de compra.",
-  "explicacao": "Lista os fornecedores associados a um artigo, com preços, descontos e condições de compra, útil para comparar preços de compra. Um artigo pode ter vários fornecedores. É uma rota só de leitura: a API não permite criar estas associações.",
+  "explicacao": "Lista os fornecedores associados a um artigo, com preços, descontos e condições de compra, útil para comparar preços de compra. Um artigo pode ter vários fornecedores. As associações criam-se, alteram-se e retiram-se com POST /stocks/articles/{article}/suppliers, PATCH e DELETE /stocks/articles/{article}/suppliers/{supplier}.",
   "obrigatorios": [
    {
     "nome": "article",
@@ -4048,6 +4048,10 @@
    {
     "nome": "supplier_name",
     "descricao": "Nome do fornecedor (operadores eq, like, sw, ew)."
+   },
+   {
+    "nome": "supplier_article_code",
+    "descricao": "Referência do artigo no fornecedor (operadores eq, like, sw, ew); supplier_number_id é o nome antigo."
    },
    {
     "nome": "price",
@@ -8072,7 +8076,7 @@
  "PATCH /sales/documents/{type}/{id}": {
   "area": "Vendas — documentos, rascunhos e recibos",
   "descricao": "Altera campos do cabeçalho de um documento de venda (ex. observações).",
-  "explicacao": "Atualiza um documento de venda existente e devolve o documento atualizado. O único campo documentado no corpo é integrated, que é obrigatório. Para mudar o estado (aprovar, fechar) usa a rota de estado do documento (/status) e para anular a rota /delete. Devolve 404 se não existir documento com esse tipo e número.",
+  "explicacao": "Atualiza um documento de venda existente e devolve o documento atualizado. O único campo documentado no corpo é integrated, que é obrigatório. Para mudar o estado (aprovar, fechar) usa a rota de estado do documento (/status) e para anular a rota /cancel. Devolve 404 se não existir documento com esse tipo e número.",
   "obrigatorios": [
    {
     "nome": "type",
@@ -8099,8 +8103,8 @@
  },
  "PATCH /sales/documents/{type}/{id}/delete": {
   "area": "Vendas — documentos, rascunhos e recibos",
-  "descricao": "Anula um documento de venda (fica com estado ANU; o registo mantém-se).",
-  "explicacao": "Anula um documento de venda inteiro: fica com estado ANU e is_canceled true, mas o registo mantém-se (trilho de auditoria). Não existe rota para desfazer a anulação. Para creditar só parte (linhas ou quantidades) ou emitir um documento de crédito, usa a criação de nota de crédito; para anular um recibo, a rota própria de recibos. Prefere reason_id a reason: cada texto livre novo fica registado como entrada permanente no catálogo partilhado de motivos. Devolve 404 se o documento não existir.",
+  "descricao": "Anula um documento de venda (rota antiga, substituída por /cancel; deixa de existir a 2027-02-28).",
+  "explicacao": "Rota antiga de anulação, com o mesmo comportamento de PATCH /sales/documents/{type}/{id}/cancel, que a substitui: deixa de existir a 2027-02-28. Anula um documento de venda inteiro: fica com estado ANU e is_canceled true, mas o registo mantém-se (trilho de auditoria). Não existe rota para desfazer a anulação. Para creditar só parte (linhas ou quantidades) ou emitir um documento de crédito, usa a criação de nota de crédito; para anular um recibo, a rota própria de recibos. Prefere reason_id a reason: cada texto livre novo fica registado como entrada permanente no catálogo partilhado de motivos. Devolve 404 se o documento não existir.",
   "obrigatorios": [
    {
     "nome": "type",
@@ -8132,7 +8136,7 @@
  "PATCH /sales/documents/{type}/{id}/status": {
   "area": "Vendas — documentos, rascunhos e recibos",
   "descricao": "Muda o estado de um documento de venda (ex. aprovar ou recusar um orçamento).",
-  "explicacao": "Muda o estado de um documento de venda, por exemplo aprovar ou recusar um orçamento, e devolve o documento atualizado. Os códigos válidos dependem do estado atual do documento: um estado que não seja uma transição válida a partir do atual devolve 422. Para anular o documento usa a rota /delete. Devolve 404 se o documento não existir.",
+  "explicacao": "Muda o estado de um documento de venda, por exemplo aprovar ou recusar um orçamento, e devolve o documento atualizado. Os códigos válidos dependem do estado atual do documento: um estado que não seja uma transição válida a partir do atual devolve 422. Para anular o documento usa a rota /cancel. Devolve 404 se o documento não existir.",
   "obrigatorios": [
    {
     "nome": "type",
@@ -8199,7 +8203,7 @@
  "PATCH /sales/receipts/{type}/{id}/cancel": {
   "area": "Vendas — documentos, rascunhos e recibos",
   "descricao": "Anula um recibo; o documento pago volta a ficar por pagar.",
-  "explicacao": "Anula um recibo e reverte o pagamento que registou: o recibo fica com state ANU e canceled true, e os documentos que pagou voltam a ficar por pagar, com amount_paid 0. O registo mantém-se (trilho de auditoria) e não existe rota para desfazer a anulação. É obrigatório indicar um motivo, através de reason_id (preferível) ou reason: cada texto livre novo fica registado como entrada permanente no catálogo partilhado de motivos. Para anular uma fatura usa a rota /delete dos documentos de venda. Devolve 404 se o recibo não existir.",
+  "explicacao": "Anula um recibo e reverte o pagamento que registou: o recibo fica com state ANU e canceled true, e os documentos que pagou voltam a ficar por pagar, com amount_paid 0. O registo mantém-se (trilho de auditoria) e não existe rota para desfazer a anulação. É obrigatório indicar um motivo, através de reason_id (preferível) ou reason: cada texto livre novo fica registado como entrada permanente no catálogo partilhado de motivos. Para anular uma fatura usa a rota /cancel dos documentos de venda. Devolve 404 se o recibo não existir.",
   "obrigatorios": [
    {
     "nome": "type",
@@ -10608,7 +10612,7 @@
  "POST /purchases/documents/{document_type}": {
   "area": "Compras",
   "descricao": "Cria um documento de compra definitivo (fatura de fornecedor, nota de crédito…).",
-  "explicacao": "Cria um documento de compra definitivo (fatura de fornecedor, nota de crédito, etc.); para um documento não definitivo use POST /purchases/drafts/{type}. O código de document_type obtém-se em POST /purchases/drafts (abreviatura curta, por exemplo FAF). A API não permite anular nem apagar documentos de compra, pelo que deve confirmar os dados antes de enviar, e também não permite ler documentos de compra por tipo e número: guarde numberonsupplier para reconciliar. Num documento que segue outro (por exemplo uma fatura de uma guia de remessa), cada linha leva a origem em lines.*.number_ori, lines.*.type_ori e lines.*.line_ori, os três juntos, com os valores de POST /purchases/documents/{document_type}/pending-lines; sem a origem, o stock entra duas vezes. A API valida que a origem existe para o fornecedor, que o tipo de origem pode seguir para o tipo criado e que a linha de origem tem o mesmo artigo. Se duas linhas forem 100% idênticas (idarticle, quantity e sellingprice iguais), a API descarta uma em silêncio, sem erro: junte-as numa só, somando a quantidade. Devolve 422 se faltar um campo obrigatório nas linhas ou se o tipo não for um código de compra válido; a resposta inclui o número do documento, o cabeçalho com totais com e sem IVA e as linhas criadas.",
+  "explicacao": "Cria um documento de compra definitivo (fatura de fornecedor, nota de crédito, etc.); para um documento não definitivo use POST /purchases/drafts/{type}. O código de document_type obtém-se em POST /purchases/drafts (abreviatura curta, por exemplo FAF). A anulação faz-se com PATCH /purchases/documents/{document_type}/{id}/cancel; a API não permite apagar nem ler documentos de compra por tipo e número: guarde number_on_supplier para reconciliar. Num documento que segue outro (por exemplo uma fatura de uma guia de remessa), cada linha leva a origem em lines.*.number_ori, lines.*.type_ori e lines.*.line_ori, os três juntos, com os valores de POST /purchases/documents/{document_type}/pending-lines; sem a origem, o stock entra duas vezes. A API valida que a origem existe para o fornecedor, que o tipo de origem pode seguir para o tipo criado e que a linha de origem tem o mesmo artigo. Se duas linhas forem 100% idênticas (article_id, quantity e selling_price iguais), a API descarta uma em silêncio, sem erro: junte-as numa só, somando a quantidade. Devolve 422 se faltar um campo obrigatório nas linhas ou se o tipo não for um código de compra válido; a resposta inclui o número do documento, o cabeçalho com totais com e sem IVA e as linhas criadas. Os nomes antigos dos campos (idcustomer, numberonsupplier, paymentmethod, lines.*.idarticle, lines.*.sellingprice, lines.*.vatid) ainda são aceites, mas deixam de o ser a 2027-02-28.",
   "obrigatorios": [
    {
     "nome": "document_type",
@@ -10616,7 +10620,7 @@
     "descricao": "Código do tipo de documento de compra (ver POST /purchases/drafts)."
    },
    {
-    "nome": "idcustomer",
+    "nome": "supplier_id",
     "onde": "corpo",
     "descricao": "ID do fornecedor."
    },
@@ -10626,7 +10630,7 @@
     "descricao": "Linhas do documento."
    },
    {
-    "nome": "lines.*.idarticle",
+    "nome": "lines.*.article_id",
     "onde": "corpo",
     "descricao": "Código do artigo, em cada linha."
    },
@@ -10636,14 +10640,14 @@
     "descricao": "Quantidade, em cada linha."
    },
    {
-    "nome": "lines.*.sellingprice",
+    "nome": "lines.*.selling_price",
     "onde": "corpo",
     "descricao": "Preço unitário, em cada linha; obrigatório exceto para o artigo genérico «.»."
    }
   ],
   "filtros": [
    {
-    "nome": "numberonsupplier",
+    "nome": "number_on_supplier",
     "descricao": "Número do documento no fornecedor."
    },
    {
@@ -10655,7 +10659,7 @@
     "descricao": "Percentagem de desconto global."
    },
    {
-    "nome": "paymentmethod",
+    "nome": "payment_method",
     "descricao": "Código da forma de pagamento."
    },
    {
@@ -10669,18 +10673,22 @@
    {
     "nome": "lines.*.number_ori, lines.*.type_ori, lines.*.line_ori",
     "descricao": "Documento, tipo e linha de origem, os três juntos (documento que segue outro)."
+   },
+   {
+    "nome": "lines.*.vat_id",
+    "descricao": "Código de IVA da linha; omitido, o do artigo."
    }
   ],
   "exemplo": {
    "corpo": {
-    "idcustomer": 12,
-    "numberonsupplier": "FT 2026/123",
+    "supplier_id": 12,
+    "number_on_supplier": "FT 2026/123",
     "observations": "Compra de material",
     "lines": [
      {
-      "idarticle": "ART001",
+      "article_id": "ART001",
       "quantity": 10,
-      "sellingprice": 4.5
+      "selling_price": 4.5
      }
     ]
    }
@@ -10689,7 +10697,7 @@
  "POST /purchases/documents/{document_type}/pending-lines": {
   "area": "Compras",
   "descricao": "Consulta as linhas de documentos de compra de um fornecedor ainda por entregar (não altera dados).",
-  "explicacao": "Devolve as linhas de documentos de compra já criados de um fornecedor, armazém e tipo, com quantidade ainda por entregar ou processar (quantity_to_deliver superior a 0). Apesar de usar POST, é só consulta e não cria nem altera nada. É útil antes de um documento de seguimento (por exemplo, guia de remessa ou nota de crédito do fornecedor): number, type e line identificam o documento e a linha de origem. Apesar de a documentação referir paginação, a resposta traz a lista completa; não é garantido que os documentos de compra aceitem referências de origem iguais às das vendas. Devolve 422 se o fornecedor ou o armazém não existirem.",
+  "explicacao": "Devolve as linhas de documentos de compra já criados de um fornecedor, armazém e tipo, com quantidade ainda por entregar ou processar (quantity_to_deliver superior a 0). Apesar de usar POST, é só consulta e não cria nem altera nada. É útil antes de um documento de seguimento (por exemplo, guia de remessa ou nota de crédito do fornecedor): number, type e line identificam o documento e a linha de origem. Apesar de a documentação referir paginação, a resposta traz a lista completa; não é garantido que os documentos de compra aceitem referências de origem iguais às das vendas. Devolve 422 se o fornecedor ou o armazém não existirem. O nome antigo idcustomer ainda é aceite até 2027-02-28.",
   "obrigatorios": [
    {
     "nome": "document_type",
@@ -10697,7 +10705,7 @@
     "descricao": "Código do tipo de documento de compra."
    },
    {
-    "nome": "idcustomer",
+    "nome": "supplier_id",
     "onde": "corpo",
     "descricao": "Código do fornecedor."
    },
@@ -10723,7 +10731,7 @@
   ],
   "exemplo": {
    "corpo": {
-    "idcustomer": "12",
+    "supplier_id": "12",
     "warehouse": "1"
    }
   }
@@ -10770,7 +10778,7 @@
  "POST /purchases/drafts/{type}": {
   "area": "Compras",
   "descricao": "Cria um rascunho (não definitivo) de documento de compra.",
-  "explicacao": "Cria um rascunho (não definitivo) de documento de compra; para um documento definitivo use POST /purchases/documents/{document_type}. O rascunho recebe automaticamente o nome e a morada do fornecedor. Se duas linhas forem 100% idênticas, a API descarta uma em silêncio: junte-as numa só, somando a quantidade. Devolve 422 se faltar um campo obrigatório ou se o tipo não for válido; a resposta inclui o número do rascunho, o cabeçalho (já com nome e morada do fornecedor) e as linhas.",
+  "explicacao": "Cria um rascunho (não definitivo) de documento de compra; para um documento definitivo use POST /purchases/documents/{document_type}. O rascunho recebe automaticamente o nome e a morada do fornecedor. Se duas linhas forem 100% idênticas, a API descarta uma em silêncio: junte-as numa só, somando a quantidade. Devolve 422 se faltar um campo obrigatório ou se o tipo não for válido; a resposta inclui o número do rascunho, o cabeçalho (já com nome e morada do fornecedor) e as linhas. Os nomes antigos (idsupplier, paymentmethod, lines.*.idarticle, lines.*.sellingprice, lines.*.sellingpricewvat) ainda são aceites, mas deixam de o ser a 2027-02-28.",
   "obrigatorios": [
    {
     "nome": "type",
@@ -10778,7 +10786,7 @@
     "descricao": "Código do tipo de documento de compra (ver POST /purchases/drafts)."
    },
    {
-    "nome": "idsupplier",
+    "nome": "supplier_id",
     "onde": "corpo",
     "descricao": "ID do fornecedor."
    },
@@ -10806,12 +10814,16 @@
     "descricao": "Percentagem de desconto global."
    },
    {
-    "nome": "paymentmethod",
+    "nome": "payment_method",
     "descricao": "Código da forma de pagamento."
    },
    {
     "nome": "observations",
     "descricao": "Observações."
+   },
+   {
+    "nome": "lines.*.article_id, lines.*.quantity, lines.*.selling_price ou lines.*.selling_price_with_vat",
+    "descricao": "Campos de cada linha."
    }
   ],
   "exemplo": null
@@ -15148,6 +15160,2445 @@
   "exemplo": {
    "corpo": {
     "description": "Balcão"
+   }
+  }
+ },
+ "DELETE /dms/document-rules/{source}/{target}/{supplier}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Elimina uma regra de documentos do DMS.",
+  "explicacao": "Elimina a regra. Use \"-\" como source para a regra de origem indefinida e -1 como supplier para qualquer fornecedor. Responde 204.",
+  "obrigatorios": [
+   {
+    "nome": "source",
+    "onde": "caminho",
+    "descricao": "Tipo SAF-T ou \"-\"."
+   },
+   {
+    "nome": "target",
+    "onde": "caminho",
+    "descricao": "Tipo de documento de compra."
+   },
+   {
+    "nome": "supplier",
+    "onde": "caminho",
+    "descricao": "ID do fornecedor ou -1."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "DELETE /dms/files/{file}/approvals/{employee}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Retira o pedido de um colaborador num ficheiro do DMS.",
+  "explicacao": "Elimina o pedido em aberto do colaborador no ficheiro. 404 se o colaborador não tiver pedido.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "employee",
+    "onde": "caminho",
+    "descricao": "ID do colaborador."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "DELETE /dms/folders/{folder}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Elimina uma pasta vazia do DMS.",
+  "explicacao": "Elimina a pasta, que tem de estar vazia (409 DMS_FOLDER_NOT_EMPTY caso contrário). Responde 204.",
+  "obrigatorios": [
+   {
+    "nome": "folder",
+    "onde": "caminho",
+    "descricao": "ID da pasta."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "DELETE /dms/index-tables/{table}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Elimina uma tabela de indexação do DMS.",
+  "explicacao": "Elimina a tabela e os valores nela guardados; uma tabela com registos exige force=1 no corpo. Responde 204.",
+  "obrigatorios": [
+   {
+    "nome": "table",
+    "onde": "caminho",
+    "descricao": "ID da tabela."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "force",
+    "descricao": "\"1\" para eliminar mesmo com registos."
+   }
+  ],
+  "exemplo": null
+ },
+ "DELETE /dms/index-tables/{table}/fields/{field}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Elimina um campo de uma tabela de indexação do DMS.",
+  "explicacao": "Elimina o campo, as zonas dos modelos que o leem e a coluna; uma coluna com valores exige force=1 no corpo. Responde 204.",
+  "obrigatorios": [
+   {
+    "nome": "table",
+    "onde": "caminho",
+    "descricao": "ID da tabela."
+   },
+   {
+    "nome": "field",
+    "onde": "caminho",
+    "descricao": "ID do campo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "force",
+    "descricao": "\"1\" para eliminar mesmo com valores."
+   }
+  ],
+  "exemplo": null
+ },
+ "DELETE /dms/templates/{template}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Elimina um modelo de leitura do DMS.",
+  "explicacao": "Elimina o modelo e as suas zonas. Responde 204.",
+  "obrigatorios": [
+   {
+    "nome": "template",
+    "onde": "caminho",
+    "descricao": "ID do modelo."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "DELETE /dms/templates/{template}/zones/{field}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Retira a zona de um campo de um modelo de leitura do DMS.",
+  "explicacao": "Elimina a zona do campo no modelo. Responde 204.",
+  "obrigatorios": [
+   {
+    "nome": "template",
+    "onde": "caminho",
+    "descricao": "ID do modelo."
+   },
+   {
+    "nome": "field",
+    "onde": "caminho",
+    "descricao": "ID do campo."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "DELETE /hr/schedules/{schedule}": {
+  "area": "Recursos humanos",
+  "descricao": "Apaga um horário de RH com as linhas e as atribuições.",
+  "explicacao": "Apaga o horário, as suas linhas e atribuições. Um horário usado pela Assiduidade mantém-se (409). Veja antes GET /hr/schedules/{schedule}/deletion-impact. Responde 204; 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "schedule",
+    "onde": "caminho",
+    "descricao": "ID do horário."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "DELETE /profile/photo": {
+  "area": "Empresa, parâmetros e utilitários",
+  "descricao": "Retira a foto do utilizador autenticado.",
+  "explicacao": "Retira a foto do utilizador autenticado. Idempotente: sem foto, responde igual. Devolve o perfil com has_photo false.",
+  "obrigatorios": [],
+  "filtros": [],
+  "exemplo": null
+ },
+ "DELETE /stocks/articles/{article}/barcodes": {
+  "area": "Artigos",
+  "descricao": "Retira um código de barras secundário de um artigo.",
+  "explicacao": "Apaga um código de barras secundário do artigo. O código vai na query, codificado em base64 (um + no base64 tem de ir como %2B). O código principal não se retira aqui: muda-se na ficha do artigo (422). Notifica o WMS quando o módulo WMSO está ativo. Responde 204; 404 se o código não for do artigo.",
+  "obrigatorios": [
+   {
+    "nome": "article",
+    "onde": "caminho",
+    "descricao": "Código do artigo."
+   },
+   {
+    "nome": "barcode",
+    "onde": "query",
+    "descricao": "Código a retirar, em base64."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "DELETE /stocks/articles/{article}/suppliers/{supplier}": {
+  "area": "Artigos",
+  "descricao": "Retira a associação de um fornecedor a um artigo.",
+  "explicacao": "Apaga a associação artigo-fornecedor; o artigo e o fornecedor mantêm-se. Indique unit na query quando o artigo tem o fornecedor em mais de uma unidade; com a unidade só essa linha é apagada. Responde 204; 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "article",
+    "onde": "caminho",
+    "descricao": "Código do artigo."
+   },
+   {
+    "nome": "supplier",
+    "onde": "caminho",
+    "descricao": "ID do fornecedor."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "unit",
+    "descricao": "Unidade da associação (query)."
+   }
+  ],
+  "exemplo": null
+ },
+ "DELETE /tables/purchase-document-type-mappings/{id}": {
+  "area": "Tabelas de apoio",
+  "descricao": "Elimina uma correspondência de tipo de documento de compra.",
+  "explicacao": "Apaga a correspondência. Responde 204; 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "Identificador da correspondência."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "DELETE /workshop/internal-events/{id}": {
+  "area": "Oficina — agenda e mecânicos",
+  "descricao": "Apaga um evento interno da agenda da oficina.",
+  "explicacao": "Apaga o evento para todos os seus colaboradores; num evento repetido, scope (this, following ou all, no corpo) escolhe as ocorrências. Se uma ocorrência não se puder apagar, nenhuma é apagada. Responde 200 com success; 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "ID do evento."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "scope",
+    "descricao": "this, following ou all."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/approvals": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Pedidos de aprovação e de conhecimento do próprio utilizador no DMS.",
+  "explicacao": "Pedidos do utilizador autenticado com o ficheiro e o documento de compra ligado. Paginação com page e limit (omissão 50, máximo 250); meta traz current_page, per_page e has_more.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "status",
+    "descricao": "pending ou completed."
+   },
+   {
+    "nome": "kind",
+    "descricao": "knowledge ou approval."
+   },
+   {
+    "nome": "file_id",
+    "descricao": "Ficheiro."
+   },
+   {
+    "nome": "entity_id",
+    "descricao": "Fornecedor do documento."
+   },
+   {
+    "nome": "document_date / payment_due_date / due_date / total",
+    "descricao": "Intervalos com filter[campo][gte|lte|...]."
+   },
+   {
+    "nome": "description / document_reference / supplier_document_number",
+    "descricao": "Texto (eq, ct, sw)."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/approvals/summary": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Quantos pedidos o próprio utilizador tem por responder no DMS.",
+  "explicacao": "Devolve pending_approvals, pending_knowledge e total_pending do utilizador autenticado.",
+  "obrigatorios": [],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /dms/document-rules": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Lista as regras de documentos do DMS.",
+  "explicacao": "Regras que indicam que documento de compra se cria a partir de cada tipo SAF-T recebido, por fornecedor, e onde se arquiva: tipo de destino, artigo contabilístico, tipo de despesa, série, centro de custo e pasta. Paginação com page e limit (omissão 50, máximo 250); meta traz current_page, per_page e has_more.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "source_type",
+    "descricao": "Tipo SAF-T recebido."
+   },
+   {
+    "nome": "target_type",
+    "descricao": "Tipo de documento de compra."
+   },
+   {
+    "nome": "supplier_id",
+    "descricao": "Fornecedor; -1 para qualquer."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/document-rules/match": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "A regra de documentos que se aplica a um documento recebido.",
+  "explicacao": "Com target_type: a regra do fornecedor, senão a de qualquer fornecedor, senão a de origem indefinida para qualquer fornecedor. Sem target_type: a primeira regra do tipo de origem para o fornecedor, senão para qualquer. 404 se nenhuma se aplicar.",
+  "obrigatorios": [
+   {
+    "nome": "supplier_id",
+    "onde": "query",
+    "descricao": "ID do fornecedor; -1 para qualquer."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "source_type",
+    "descricao": "Tipo SAF-T recebido."
+   },
+   {
+    "nome": "target_type",
+    "descricao": "Tipo de documento de compra."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/files": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Lista os ficheiros PDF de uma pasta, da caixa de entrada ou do lixo do DMS.",
+  "explicacao": "Lista os ficheiros da gestão documental de uma pasta (folder = \"inbox\", omissão, \"trash\" ou o ID de uma pasta) ou, com scope=all, de todas as pastas a que o utilizador tem acesso. Cada ficheiro traz o caminho da pasta (folder_path) e o resumo dos pedidos de aprovação (approval_summary). Paginação com page e limit (omissão 50, máximo 250); meta traz current_page, per_page e has_more.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "folder",
+    "descricao": "\"inbox\", \"trash\" ou ID da pasta."
+   },
+   {
+    "nome": "scope",
+    "descricao": "current (pasta e subpastas) ou all."
+   },
+   {
+    "nome": "search",
+    "descricao": "Texto no nome e na descrição."
+   },
+   {
+    "nome": "entity_type / entity_id",
+    "descricao": "Entidade associada (C cliente, F fornecedor)."
+   },
+   {
+    "nome": "document_type / document_number",
+    "descricao": "Documento de compra associado."
+   },
+   {
+    "nome": "approval_status",
+    "descricao": "pending, approved, rejected ou any."
+   },
+   {
+    "nome": "knowledge_status",
+    "descricao": "pending ou acknowledged."
+   },
+   {
+    "nome": "archive_mode",
+    "descricao": "archive_only, indexed ou management."
+   },
+   {
+    "nome": "origin",
+    "descricao": "email, ftp ou upload."
+   },
+   {
+    "nome": "created_at / document_date",
+    "descricao": "Datas, com filter[campo][gte|lte|eq]."
+   },
+   {
+    "nome": "include",
+    "descricao": "author, approvals."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/files/{file}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Dados de um ficheiro do DMS.",
+  "explicacao": "Devolve os dados do ficheiro: nome, descrição, pasta, modo de arquivo, entidade e documento associados, data do documento, tamanho e ligações ao conteúdo e à miniatura. Com include=author,approvals traz o autor e os pedidos de aprovação. 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "include",
+    "descricao": "author, approvals."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/files/{file}/approval-candidates": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Colaboradores a quem se pode pedir aprovação de um ficheiro do DMS.",
+  "explicacao": "Colaboradores ativos com o pedido atual de cada um no ficheiro (assignment, null sem pedido). Paginação com page e limit (omissão 50, máximo 250); meta traz current_page, per_page e has_more.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "search",
+    "descricao": "Nome ou email."
+   },
+   {
+    "nome": "department_id",
+    "descricao": "Departamento."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/files/{file}/approvals": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Pedidos de aprovação e de conhecimento de um ficheiro do DMS.",
+  "explicacao": "Todos os pedidos de tomada de conhecimento e de aprovação do ficheiro, pela ordem de resposta, com o número de aprovações em aberto antes de cada um (pending_before).",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /dms/files/{file}/content": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Conteúdo PDF de um ficheiro do DMS.",
+  "explicacao": "Devolve o PDF (application/pdf) para ver no navegador; com download=1, como anexo. 409 se o ficheiro já foi eliminado do disco.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /dms/files/{file}/index-record": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Valores de indexação de um ficheiro do DMS.",
+  "explicacao": "Devolve o registo do ficheiro na tabela de indexação (table_id) ou, sem ela, na primeira tabela com registo. 404 se o ficheiro não tiver registo.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "table_id",
+    "descricao": "Tabela de indexação."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/files/{file}/pages": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Lista as páginas de um ficheiro do DMS.",
+  "explicacao": "Gera as imagens das páginas que ainda não existam e devolve um endereço por página (page, url); meta.page_count traz o número de páginas.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /dms/files/{file}/pages/{page}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Imagem PNG de uma página de um ficheiro do DMS.",
+  "explicacao": "Devolve a imagem PNG da página, gerada e guardada no primeiro pedido. As coordenadas das zonas dos modelos de leitura são em píxeis desta imagem.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "page",
+    "onde": "caminho",
+    "descricao": "Número da página, a partir de 1."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /dms/files/{file}/thumbnail": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Miniatura PNG da primeira página de um ficheiro do DMS.",
+  "explicacao": "Devolve a miniatura PNG com 64 píxeis de largura da primeira página, gerada se faltar.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /dms/folders": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Lista as pastas do DMS a que o utilizador tem acesso.",
+  "explicacao": "Devolve as pastas ordenadas pelo caminho, em lista plana, ou só as de topo com as subpastas em children (include=children). meta.system_folders indica as pastas de sistema (inbox, trash) a que o utilizador tem acesso. Paginação com page e limit (omissão 50, máximo 250); meta traz current_page, per_page e has_more.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "include",
+    "descricao": "children."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/folders/{folder}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Uma pasta do DMS com o caminho completo.",
+  "explicacao": "Devolve a pasta com o caminho no formato \"Pai -> Filha\". 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "folder",
+    "onde": "caminho",
+    "descricao": "ID da pasta."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /dms/index-tables": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Lista as tabelas de indexação do DMS.",
+  "explicacao": "Devolve as tabelas de indexação com a pasta por omissão. Paginação com page e limit (omissão 50, máximo 250); meta traz current_page, per_page e has_more.",
+  "obrigatorios": [],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /dms/index-tables/{table}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Uma tabela de indexação do DMS.",
+  "explicacao": "Devolve a tabela; include=fields,templates,default_folder traz as relações.",
+  "obrigatorios": [
+   {
+    "nome": "table",
+    "onde": "caminho",
+    "descricao": "ID da tabela."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "include",
+    "descricao": "fields, templates, default_folder."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/index-tables/{table}/fields": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Campos de uma tabela de indexação do DMS.",
+  "explicacao": "Devolve todos os campos da tabela: id, label, column (chave dos valores) e is_filter.",
+  "obrigatorios": [
+   {
+    "nome": "table",
+    "onde": "caminho",
+    "descricao": "ID da tabela."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /dms/index-tables/{table}/records": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Ficheiros indexados numa tabela de indexação do DMS, com os valores.",
+  "explicacao": "Lista os ficheiros arquivados na tabela com os valores de indexação. Os filtros por coluna (filter[coluna]=texto) só são aceites em colunas marcadas como filtro (422 INVALID_FILTER caso contrário). Paginação com page e limit (omissão 50, máximo 250); meta traz current_page, per_page e has_more.",
+  "obrigatorios": [
+   {
+    "nome": "table",
+    "onde": "caminho",
+    "descricao": "ID da tabela."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "date_from / date_to",
+    "descricao": "Data de registo."
+   },
+   {
+    "nome": "employee_ids[]",
+    "descricao": "Colaboradores que registaram."
+   },
+   {
+    "nome": "filter[coluna]",
+    "descricao": "Texto procurado na coluna."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/linkable-documents": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Documentos de compra a que se pode ligar um ficheiro do DMS.",
+  "explicacao": "Documentos de compra não anulados, os mais recentes primeiro, com o número interno (number), o número legível, o número no fornecedor, o fornecedor, a data e o total. Paginação com page e limit (omissão 50, máximo 250); meta traz current_page, per_page e has_more.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "document_type",
+    "descricao": "Tipo de documento."
+   },
+   {
+    "nome": "number",
+    "descricao": "Número interno."
+   },
+   {
+    "nome": "supplier_document_number",
+    "descricao": "Número exato no fornecedor."
+   },
+   {
+    "nome": "search",
+    "descricao": "Parte do número ou do número no fornecedor."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/templates": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Lista os modelos de leitura do DMS.",
+  "explicacao": "Devolve os modelos de leitura (zonas lidas por OCR para uma tabela de indexação). Paginação com page e limit (omissão 50, máximo 250); meta traz current_page, per_page e has_more.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "table_id",
+    "descricao": "Tabela de indexação."
+   },
+   {
+    "nome": "is_active",
+    "descricao": "1 ativos, 0 inativos."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/templates/{template}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Um modelo de leitura do DMS.",
+  "explicacao": "Devolve o modelo; include=zones,table,table.fields traz as relações.",
+  "obrigatorios": [
+   {
+    "nome": "template",
+    "onde": "caminho",
+    "descricao": "ID do modelo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "include",
+    "descricao": "zones, table, table.fields."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /dms/templates/{template}/zones": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Zonas de um modelo de leitura do DMS.",
+  "explicacao": "Devolve as zonas do modelo com o campo de indexação de cada uma.",
+  "obrigatorios": [
+   {
+    "nome": "template",
+    "onde": "caminho",
+    "descricao": "ID do modelo."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /entities/customers/required-fields": {
+  "area": "Clientes",
+  "descricao": "Lista os campos que a criação de um cliente exige nesta instalação.",
+  "explicacao": "Devolve os campos que POST /entities/customers exige nesta instalação, com os nomes desse pedido: name e country_code mais os ativados na configuração de campos obrigatórios de clientes (ex. address, city, postal_code, tax_id). Útil para validar um formulário antes de criar o cliente.",
+  "obrigatorios": [],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /hr/schedules": {
+  "area": "Recursos humanos",
+  "descricao": "Lista os horários de trabalho de RH, com a semana e a quem estão atribuídos.",
+  "explicacao": "Devolve todos os horários de RH por nome, com a semana (dias, intervalos e pausas), os minutos semanais e as atribuições (empresa, armazéns, departamentos e colaboradores).",
+  "obrigatorios": [],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /hr/schedules/effective": {
+  "area": "Recursos humanos",
+  "descricao": "Horário em vigor em cada dia para colaboradores ou departamentos.",
+  "explicacao": "Devolve, por colaborador ou departamento e por dia, os intervalos de trabalho do horário mais específico atribuído e a origem. Um colaborador procura colaborador, departamento, armazém da ficha e empresa; um departamento, departamento e empresa. O horário encontrado cobre a semana inteira: um dia sem intervalos está fechado. Sem o módulo de RH ou sem horários, a origem é agenda_parameters e cada agenda usa os seus parâmetros.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "start_date",
+    "descricao": "Primeiro dia (inclusive)."
+   },
+   {
+    "nome": "end_date",
+    "descricao": "Último dia (inclusive), não antes do início."
+   },
+   {
+    "nome": "employees_ids[]",
+    "descricao": "Colaboradores."
+   },
+   {
+    "nome": "departments_ids[]",
+    "descricao": "Departamentos (marcações sem colaborador)."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /hr/schedules/levels": {
+  "area": "Recursos humanos",
+  "descricao": "De onde vem o horário de um colaborador, nível a nível.",
+  "explicacao": "Devolve, para um colaborador, o horário atribuído em cada nível (colaborador, departamento, armazém da ficha, empresa) e qual está em vigor: o primeiro com horário.",
+  "obrigatorios": [
+   {
+    "nome": "employee_id",
+    "onde": "query",
+    "descricao": "ID do colaborador."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /hr/schedules/{schedule}": {
+  "area": "Recursos humanos",
+  "descricao": "Obtém um horário de RH com a semana e as atribuições.",
+  "explicacao": "Devolve um horário de RH com a semana e as atribuições. 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "schedule",
+    "onde": "caminho",
+    "descricao": "ID do horário."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /hr/schedules/{schedule}/deletion-impact": {
+  "area": "Recursos humanos",
+  "descricao": "Quem fica afetado se um horário for apagado.",
+  "explicacao": "Lista os colaboradores ativos cujo horário em vigor é este e o horário que cada um passa a ter depois de o apagar, e quantas atribuições e turnos da Assiduidade o usam. Útil antes de DELETE /hr/schedules/{schedule}.",
+  "obrigatorios": [
+   {
+    "nome": "schedule",
+    "onde": "caminho",
+    "descricao": "ID do horário."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /profile": {
+  "area": "Empresa, parâmetros e utilitários",
+  "descricao": "Dados de contacto do utilizador autenticado.",
+  "explicacao": "Devolve os dados de contacto do utilizador autenticado (nome, morada, telefones, emails) e o endereço da foto (has_photo, avatar_url).",
+  "obrigatorios": [],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /stocks/articles/{article}/barcodes": {
+  "area": "Artigos",
+  "descricao": "Lista os códigos de barras de um artigo, o principal primeiro.",
+  "explicacao": "Devolve o código de barras principal do artigo (is_main true, omitido se não tiver) seguido dos secundários por ordem de código. Paginado com page e limit; meta traz current_page, per_page e has_more. Devolve 404 se o artigo não existir.",
+  "obrigatorios": [
+   {
+    "nome": "article",
+    "onde": "caminho",
+    "descricao": "Código do artigo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "page",
+    "descricao": "Número da página, a partir de 1."
+   },
+   {
+    "nome": "limit",
+    "descricao": "Registos por página (omissão 50, máximo 250)."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /tables/purchase-document-type-mappings": {
+  "area": "Tabelas de apoio",
+  "descricao": "Lista as correspondências entre o tipo de documento do fornecedor e o tipo de compra.",
+  "explicacao": "Devolve as correspondências entre o tipo do documento recebido do fornecedor (por exemplo, o que vem no e-Fatura) e o tipo de documento de compra em que é lançado, por fornecedor ou para todos, incluindo as gravadas no painel do e-Fatura, que podem ter vários destinos para a mesma origem e fornecedor. O id é um texto que identifica a correspondência. Paginado com page e limit.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "origin_document_type",
+    "descricao": "Só esta origem."
+   },
+   {
+    "nome": "destination_document_type",
+    "descricao": "Só este destino."
+   },
+   {
+    "nome": "supplier_id",
+    "descricao": "Só as deste fornecedor."
+   },
+   {
+    "nome": "page",
+    "descricao": "Número da página, a partir de 1."
+   },
+   {
+    "nome": "limit",
+    "descricao": "Registos por página (omissão 50, máximo 250)."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /tables/purchase-document-type-mappings/{id}": {
+  "area": "Tabelas de apoio",
+  "descricao": "Obtém uma correspondência de tipo de documento de compra.",
+  "explicacao": "Devolve uma correspondência pelo id: origem, destino (com o nome), fornecedor e artigo contabilístico. O id muda quando a origem, o destino ou o fornecedor são alterados; um id antigo dá 404.",
+  "obrigatorios": [
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "Identificador da correspondência."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "GET /workshop/reports/interventions": {
+  "area": "Oficina — relatórios",
+  "descricao": "Ordens de Serviço agregadas por tipo de intervenção: horas, custo, venda e margem.",
+  "explicacao": "Agrega as Ordens de Serviço por tipo de intervenção numa janela de datas da OS: orders_count, time_planned, time_spent, time_invoiced, cost, invoiced_sale (sem IVA) e margin. As linhas de mercadoria contam pela intervenção a que pertencem; a mão-de-obra faturada de cada OS reparte-se pelas intervenções pelas horas faturáveis, e o custo da mão-de-obra são as horas picadas vezes o custo do artigo de mão-de-obra do colaborador; só as OS com horas picadas recebem mão-de-obra faturada. As OS em RAS e ANU ficam de fora. Sem datas, o mês corrente; a janela tem no máximo 24 meses civis. Paginado com page e limit.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "start_date",
+    "descricao": "Primeiro dia (data da OS)."
+   },
+   {
+    "nome": "end_date",
+    "descricao": "Último dia (inclusive)."
+   },
+   {
+    "nome": "intervention_id[]",
+    "descricao": "Só estas intervenções."
+   },
+   {
+    "nome": "department_id[]",
+    "descricao": "Só estes departamentos."
+   },
+   {
+    "nome": "include_unassigned",
+    "descricao": "true acrescenta a linha sem intervenção."
+   },
+   {
+    "nome": "order",
+    "descricao": "orders_count (omissão), name, time_spent, cost, invoiced_sale ou margin."
+   },
+   {
+    "nome": "sorder",
+    "descricao": "desc (omissão) ou asc."
+   },
+   {
+    "nome": "page",
+    "descricao": "Número da página, a partir de 1."
+   },
+   {
+    "nome": "limit",
+    "descricao": "Registos por página (omissão 50, máximo 250)."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /workshop/reports/invoiced-by-brand": {
+  "area": "Oficina — relatórios",
+  "descricao": "Total faturado e número de documentos por marca de viatura.",
+  "explicacao": "Devolve o total faturado (com IVA) e o número de linhas de documento por marca de viatura numa janela de datas do documento, os mesmos números do relatório «Marcas mais intervencionadas» da aplicação. Contam os documentos não anulados que mexem na conta corrente e têm viatura com marca (faturas, faturas-recibo, faturas simplificadas e notas de crédito, que somam como positivas). Respeita as séries a que o utilizador tem acesso. Sem datas, o mês corrente. Paginado com page e limit.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "start_date",
+    "descricao": "Primeiro dia (data do documento)."
+   },
+   {
+    "nome": "end_date",
+    "descricao": "Último dia (inclusive)."
+   },
+   {
+    "nome": "brand_id[]",
+    "descricao": "Só estas marcas."
+   },
+   {
+    "nome": "order",
+    "descricao": "invoiced_total (omissão), documents_count ou brand."
+   },
+   {
+    "nome": "sorder",
+    "descricao": "asc ou desc."
+   },
+   {
+    "nome": "page",
+    "descricao": "Número da página, a partir de 1."
+   },
+   {
+    "nome": "limit",
+    "descricao": "Registos por página (omissão 50, máximo 250)."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /workshop/reports/service-order-times/profitability": {
+  "area": "Oficina — relatórios",
+  "descricao": "Rentabilidade por mecânico: horas picadas e faturadas, custo, venda e diferença.",
+  "explicacao": "Devolve, por mecânico, as horas picadas (time_spent), as horas de mão-de-obra faturadas (time_invoiced), o custo dessas horas (cost), a venda faturada sem IVA atribuída ao mecânico (invoiced_sale) e a diferença (difference) na janela. Com split_by_month cada mecânico repete-se por mês. Os números são os do separador Colaboradores do relatório de tempos da aplicação, somados por mecânico. A venda de uma OS reparte-se pelos seus mecânicos pelas horas faturadas e preço de venda por hora. Sem datas, o mês corrente; no máximo 24 meses civis. Paginado com page e limit.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "start_date",
+    "descricao": "Primeiro dia (dia da picagem)."
+   },
+   {
+    "nome": "end_date",
+    "descricao": "Último dia (inclusive)."
+   },
+   {
+    "nome": "employee_id[]",
+    "descricao": "Só estes mecânicos."
+   },
+   {
+    "nome": "department_id[]",
+    "descricao": "Só colaboradores destes departamentos."
+   },
+   {
+    "nome": "split_by_month",
+    "descricao": "true repete cada mecânico por mês."
+   },
+   {
+    "nome": "order",
+    "descricao": "name (omissão), difference, cost, invoiced_sale ou time_spent."
+   },
+   {
+    "nome": "sorder",
+    "descricao": "asc (omissão) ou desc."
+   },
+   {
+    "nome": "page",
+    "descricao": "Número da página, a partir de 1."
+   },
+   {
+    "nome": "limit",
+    "descricao": "Registos por página (omissão 50, máximo 250)."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /workshop/vehicles/categories": {
+  "area": "Oficina — viaturas",
+  "descricao": "Lista as categorias de viatura (ligeiro, carrinha, furgão...).",
+  "explicacao": "Devolve as categorias de viatura, os valores de category_id em GET /workshop/vehicles (que aceita category_id como filtro). Paginado com page e limit.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "page",
+    "descricao": "Número da página, a partir de 1."
+   },
+   {
+    "nome": "limit",
+    "descricao": "Registos por página (omissão 50, máximo 250)."
+   }
+  ],
+  "exemplo": null
+ },
+ "GET /workshop/vehicles/required-fields": {
+  "area": "Oficina — viaturas",
+  "descricao": "Lista os campos que o registo de uma viatura exige nesta instalação.",
+  "explicacao": "Devolve os campos que POST /workshop/vehicles exige nesta instalação, com os nomes desse pedido: a matrícula (plate) mais os ativados na configuração da oficina de campos obrigatórios ao criar (ex. brand_id, model_id).",
+  "obrigatorios": [],
+  "filtros": [],
+  "exemplo": null
+ },
+ "PATCH /dms/document-rules/{source}/{target}/{supplier}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Muda uma regra de documentos do DMS.",
+  "explicacao": "Altera as definições da regra (null limpa). Use \"-\" como source para a regra de origem indefinida e -1 como supplier para qualquer fornecedor.",
+  "obrigatorios": [
+   {
+    "nome": "source",
+    "onde": "caminho",
+    "descricao": "Tipo SAF-T ou \"-\"."
+   },
+   {
+    "nome": "target",
+    "onde": "caminho",
+    "descricao": "Tipo de documento de compra."
+   },
+   {
+    "nome": "supplier",
+    "onde": "caminho",
+    "descricao": "ID do fornecedor ou -1."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "accounting_article / expense_type / series / cost_center / folder_id",
+    "descricao": "Definições."
+   }
+  ],
+  "exemplo": null
+ },
+ "PATCH /dms/files/{file}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Muda o nome ou a descrição de um ficheiro do DMS.",
+  "explicacao": "Altera o nome (a API acrescenta \".pdf\") e/ou a descrição (máximo 64 caracteres) do ficheiro.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "name",
+    "descricao": "Nome novo."
+   },
+   {
+    "nome": "description",
+    "descricao": "Descrição nova."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "description": "Fatura de dezembro"
+   }
+  }
+ },
+ "PATCH /dms/files/{file}/approvals/order": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Muda a ordem dos pedidos em aberto de um ficheiro do DMS.",
+  "explicacao": "Recebe todos os pedidos em aberto (de aprovação e de conhecimento) como IDs de colaborador pela ordem nova; os já respondidos mantêm a posição. 422 se faltar ou sobrar algum.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "employee_ids",
+    "onde": "corpo",
+    "descricao": "Todos os colaboradores com pedido em aberto, pela ordem nova."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "PATCH /dms/folders/{folder}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Muda o nome de uma pasta do DMS ou move-a.",
+  "explicacao": "Altera o nome e/ou a pasta pai (parent_id null passa-a para o topo). Mover para dentro de si própria ou de uma subpasta dá 409 DMS_FOLDER_CYCLE; mover uma pasta com ficheiros na sua árvore dá 409 DMS_FOLDER_NOT_EMPTY.",
+  "obrigatorios": [
+   {
+    "nome": "folder",
+    "onde": "caminho",
+    "descricao": "ID da pasta."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "name",
+    "descricao": "Nome novo."
+   },
+   {
+    "nome": "parent_id",
+    "descricao": "Pasta pai nova ou null."
+   }
+  ],
+  "exemplo": null
+ },
+ "PATCH /dms/index-tables/{table}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Muda uma tabela de indexação do DMS.",
+  "explicacao": "Altera a descrição ou a pasta por omissão (null retira-a).",
+  "obrigatorios": [
+   {
+    "nome": "table",
+    "onde": "caminho",
+    "descricao": "ID da tabela."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "description",
+    "descricao": "Descrição."
+   },
+   {
+    "nome": "default_folder_id",
+    "descricao": "Pasta por omissão."
+   }
+  ],
+  "exemplo": null
+ },
+ "PATCH /dms/index-tables/{table}/fields/{field}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Muda um campo de uma tabela de indexação do DMS.",
+  "explicacao": "Altera o rótulo ou a marca de filtro; um rótulo que mude o nome da coluna renomeia-a.",
+  "obrigatorios": [
+   {
+    "nome": "table",
+    "onde": "caminho",
+    "descricao": "ID da tabela."
+   },
+   {
+    "nome": "field",
+    "onde": "caminho",
+    "descricao": "ID do campo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "label",
+    "descricao": "Rótulo."
+   },
+   {
+    "nome": "is_filter",
+    "descricao": "Marca de filtro."
+   }
+  ],
+  "exemplo": null
+ },
+ "PATCH /dms/templates/{template}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Muda um modelo de leitura do DMS.",
+  "explicacao": "Altera o nome ou o estado ativo.",
+  "obrigatorios": [
+   {
+    "nome": "template",
+    "onde": "caminho",
+    "descricao": "ID do modelo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "name",
+    "descricao": "Nome."
+   },
+   {
+    "nome": "is_active",
+    "descricao": "Ativo."
+   }
+  ],
+  "exemplo": null
+ },
+ "PATCH /hr/schedules/{schedule}": {
+  "area": "Recursos humanos",
+  "descricao": "Altera o nome, a semana ou as atribuições de um horário de RH.",
+  "explicacao": "Altera o nome, a semana e as atribuições; cada um só é substituído quando enviado. A semana substitui todas as linhas do horário, incluindo as antigas de almoço. Uma entidade atribuída a outro horário passa para este (replaced). Erros 422 como na criação; 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "schedule",
+    "onde": "caminho",
+    "descricao": "ID do horário."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "name",
+    "descricao": "Novo nome."
+   },
+   {
+    "nome": "days",
+    "descricao": "A semana inteira: um elemento por weekday (0 domingo a 6 sábado) com intervals [{start_time, end_time}] e breaks opcionais; um dia sem intervalos está fechado."
+   },
+   {
+    "nome": "assignments",
+    "descricao": "{company, warehouses_ids, departments_ids, employees_ids}: a quem o horário se aplica."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "name": "Mecânica (inverno)"
+   }
+  }
+ },
+ "PATCH /profile": {
+  "area": "Empresa, parâmetros e utilitários",
+  "descricao": "Altera nome, morada e telefones do utilizador autenticado.",
+  "explicacao": "Altera o nome, morada, código postal, localidade, país (código ISO de 2 letras) e telefones do utilizador autenticado; qualquer outro campo é ignorado. Não exige o privilégio de edição de colaboradores. Os contactos (email, email_2, email_3, mobile_phone) só são aceites com o valor atual: qualquer mudança dá 403, porque só se mudam na aplicação web, numa sessão iniciada num dispositivo confiável. Devolve o perfil; 422 se o país não for conhecido.",
+  "obrigatorios": [],
+  "filtros": [
+   {
+    "nome": "name / short_name",
+    "descricao": "Nome e nome abreviado."
+   },
+   {
+    "nome": "address / postal_code / city",
+    "descricao": "Morada."
+   },
+   {
+    "nome": "country_code",
+    "descricao": "País, ISO alfa-2."
+   },
+   {
+    "nome": "phone / phone2",
+    "descricao": "Telefones."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "city": "Lisboa",
+    "phone": "210000000"
+   }
+  }
+ },
+ "PATCH /purchases/documents/{document_type}/{id}/cancel": {
+  "area": "Compras",
+  "descricao": "Anula um documento de compra; nada é apagado.",
+  "explicacao": "Anula um documento de compra: fica com state ANU e o motivo, sem apagar nada. A conta do fornecedor, o stock e os números de série revertem como na anulação feita no ecrã de compras; documentos cujo stock nunca entrou não mexem no stock. O motivo é opcional: reason_id (um motivo de anulação ativo) ou reason (texto até 50 caracteres, reutilizado se já existir um igual, criado caso contrário). Devolve 404 se o tipo não existir na API ou o documento não existir, e 422 se já estiver anulado, for uma encomenda a fornecedor (EF), estiver lançado na contabilidade, pago fora de uma tabela de pagamentos, com custos imputados, enviado para o WMS ou com documentos associados. O id é o número interno (number nos relatórios de compras).",
+  "obrigatorios": [
+   {
+    "nome": "document_type",
+    "onde": "caminho",
+    "descricao": "Tipo de documento de compra (ex. FAF)."
+   },
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "Número interno do documento."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "reason_id",
+    "descricao": "Motivo de anulação existente."
+   },
+   {
+    "nome": "reason",
+    "descricao": "Motivo em texto livre (até 50 caracteres)."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "reason": "Fatura em duplicado"
+   }
+  }
+ },
+ "PATCH /purchases/receipts/{document_type}/{id}/cancel": {
+  "area": "Compras",
+  "descricao": "Anula um recibo de fornecedor; nada é apagado.",
+  "explicacao": "Anula um recibo de fornecedor (por exemplo RF): fica com state ANU, sem apagar nada, e a conta do fornecedor reverte como na anulação feita no ecrã de compras. O motivo é opcional (reason_id ou reason, até 50 caracteres) e, como no ecrã, não fica guardado no recibo. Devolve 404 se o tipo não for de recibo ou o recibo não existir, e 422 se já estiver anulado, lançado na contabilidade ou com documentos associados.",
+  "obrigatorios": [
+   {
+    "nome": "document_type",
+    "onde": "caminho",
+    "descricao": "Tipo de recibo de fornecedor (ex. RF)."
+   },
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "Número interno do recibo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "reason_id",
+    "descricao": "Motivo de anulação existente."
+   },
+   {
+    "nome": "reason",
+    "descricao": "Motivo em texto livre (até 50 caracteres)."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "reason_id": 3
+   }
+  }
+ },
+ "PATCH /sales/documents/{type}/{id}/cancel": {
+  "area": "Vendas — documentos, rascunhos e recibos",
+  "descricao": "Anula um documento de venda (fica ANU); nada é apagado.",
+  "explicacao": "Anula um documento de venda: fica com state ANU e is_canceled true, e o registo mantém-se. O motivo é obrigatório: reason_id (preferível) ou reason (cada texto novo fica no catálogo de motivos); sem nenhum dá 422. Devolve 404 se o documento não existir. Substitui PATCH /sales/documents/{type}/{id}/delete, que deixa de existir a 2027-02-28. Para creditar só uma parte, emita uma nota de crédito.",
+  "obrigatorios": [
+   {
+    "nome": "type",
+    "onde": "caminho",
+    "descricao": "Tipo de documento (ex. FT)."
+   },
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "Número interno do documento."
+   },
+   {
+    "nome": "reason_id ou reason",
+    "onde": "corpo",
+    "descricao": "Motivo da anulação."
+   }
+  ],
+  "filtros": [],
+  "exemplo": {
+   "corpo": {
+    "reason_id": 1
+   }
+  }
+ },
+ "PATCH /stocks/articles/{article}/suppliers/{supplier}": {
+  "area": "Artigos",
+  "descricao": "Altera a associação de um fornecedor a um artigo.",
+  "explicacao": "Altera só os campos enviados; um desconto não enviado mantém o valor (envie 0 para o limpar). O fornecedor e a unidade identificam a associação: indique unit na query quando o artigo tem o fornecedor em mais de uma unidade (422 sem ela). Com preferential true, os outros fornecedores deixam de ser preferenciais. Devolve a associação atualizada; 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "article",
+    "onde": "caminho",
+    "descricao": "Código do artigo."
+   },
+   {
+    "nome": "supplier",
+    "onde": "caminho",
+    "descricao": "ID do fornecedor."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "unit",
+    "descricao": "Unidade da associação (query), quando há mais de uma."
+   },
+   {
+    "nome": "preferential",
+    "descricao": "true torna-o o fornecedor preferencial (os outros deixam de o ser)."
+   },
+   {
+    "nome": "supplier_article_code",
+    "descricao": "Referência do artigo no fornecedor."
+   },
+   {
+    "nome": "supplier_barcode",
+    "descricao": "Código de barras do fornecedor."
+   },
+   {
+    "nome": "price",
+    "descricao": "Preço de compra."
+   },
+   {
+    "nome": "agreed_price",
+    "descricao": "Preço acordado."
+   },
+   {
+    "nome": "currency_id",
+    "descricao": "Moeda (ex. EUR)."
+   },
+   {
+    "nome": "discount1 a discount5",
+    "descricao": "Descontos (%); os não enviados ficam 0."
+   },
+   {
+    "nome": "rappel / min_order_qty / order_multiple / supint_stock",
+    "descricao": "Condições de compra."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "price": 11.2
+   }
+  }
+ },
+ "PATCH /tables/purchase-document-type-mappings/{id}": {
+  "area": "Tabelas de apoio",
+  "descricao": "Altera uma correspondência de tipo de documento de compra.",
+  "explicacao": "Altera qualquer um dos quatro campos. Mudar a origem, o destino ou o fornecedor muda o id: a resposta traz o novo e o antigo passa a dar 404. A série, o centro de custo, o tipo de despesa e a pasta da linha mantêm-se.",
+  "obrigatorios": [
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "Identificador da correspondência."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "destination_document_type",
+    "descricao": "Novo destino."
+   },
+   {
+    "nome": "origin_document_type",
+    "descricao": "Tipo do documento do fornecedor (ex. FT, FR, FS, NC); omitido, origem não definida."
+   },
+   {
+    "nome": "supplier_id",
+    "descricao": "Fornecedor; omitido, vale para todos."
+   },
+   {
+    "nome": "accounting_article_id",
+    "descricao": "Artigo usado no lançamento."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "origin_document_type": "FR"
+   }
+  }
+ },
+ "PATCH /workshop/internal-events/{id}": {
+  "area": "Oficina — agenda e mecânicos",
+  "descricao": "Altera um evento interno da agenda da oficina.",
+  "explicacao": "Altera o evento para todos os seus colaboradores; employee_ids substitui-os. Um campo enviado sozinho é verificado com os gravados, com as mesmas regras de criação (409 quando um colaborador recusa). Num evento repetido, scope escolhe as ocorrências: this (omissão), following ou all; start e end deslocam cada ocorrência pela mesma distância. Devolve o evento; 404 se não existir.",
+  "obrigatorios": [
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "ID do evento."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "subject / start / end / blocking / employee_ids",
+    "descricao": "Novos valores."
+   },
+   {
+    "nome": "scope",
+    "descricao": "this, following ou all."
+   },
+   {
+    "nome": "category_id",
+    "descricao": "Código da categoria de evento de marcação."
+   },
+   {
+    "nome": "all_day",
+    "descricao": "Evento de dia inteiro."
+   },
+   {
+    "nome": "notes",
+    "descricao": "Observações."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "notes": "Sala 2"
+   }
+  }
+ },
+ "POST /dms/approvals/answers": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Responde de uma vez a vários pedidos do próprio utilizador no DMS.",
+  "explicacao": "Aplica a cada item as regras da resposta individual e devolve o resultado por item (status ok ou error, code, message); uma falha não trava as outras. Até 250 itens.",
+  "obrigatorios": [
+   {
+    "nome": "items",
+    "onde": "corpo",
+    "descricao": "Lista de {file_id, decision, comments}."
+   }
+  ],
+  "filtros": [],
+  "exemplo": {
+   "corpo": {
+    "items": [
+     {
+      "file_id": 101,
+      "decision": "approved"
+     }
+    ]
+   }
+  }
+ },
+ "POST /dms/document-rules": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Cria uma regra de documentos no DMS.",
+  "explicacao": "Só pode haver uma regra por tipo de origem e fornecedor, e só uma de origem indefinida. supplier_id omitido ou -1 aplica-se a qualquer fornecedor.",
+  "obrigatorios": [
+   {
+    "nome": "target_type",
+    "onde": "corpo",
+    "descricao": "Tipo de documento de compra a criar."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "source_type",
+    "descricao": "Tipo SAF-T (FT, FS, FR, ND, NC, VD, TV, AA, DA)."
+   },
+   {
+    "nome": "supplier_id",
+    "descricao": "Fornecedor."
+   },
+   {
+    "nome": "accounting_article / expense_type / series / cost_center / folder_id",
+    "descricao": "Definições."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "source_type": "FT",
+    "target_type": "FAF",
+    "supplier_id": -1,
+    "folder_id": 1
+   }
+  }
+ },
+ "POST /dms/files": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Carrega um PDF para a caixa de entrada do DMS.",
+  "explicacao": "Recebe um PDF em multipart/form-data (campo file) e guarda-o na caixa de entrada da gestão documental; as imagens das páginas e a miniatura são geradas a seguir. Só aceita PDF, verificado pelo conteúdo. Devolve 201 com o ficheiro criado.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "corpo",
+    "descricao": "Ficheiro PDF (multipart/form-data)."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "POST /dms/files/merge": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Junta vários PDFs da caixa de entrada num PDF novo.",
+  "explicacao": "Junta os ficheiros pela ordem indicada num PDF novo na caixa de entrada; os originais vão para o lixo. Só aceita ficheiros que estejam na caixa de entrada (422 caso contrário). A API acrescenta \".pdf\" ao nome.",
+  "obrigatorios": [
+   {
+    "nome": "file_ids",
+    "onde": "corpo",
+    "descricao": "Pelo menos dois IDs de ficheiros, pela ordem das páginas."
+   },
+   {
+    "nome": "name",
+    "onde": "corpo",
+    "descricao": "Nome do ficheiro novo."
+   }
+  ],
+  "filtros": [],
+  "exemplo": {
+   "corpo": {
+    "file_ids": [
+     101,
+     102
+    ],
+    "name": "Fatura completa"
+   }
+  }
+ },
+ "POST /dms/files/purge": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Elimina de vez ficheiros que estão no lixo do DMS.",
+  "explicacao": "Apaga do disco os ficheiros, as imagens das páginas e a miniatura. Todos os ficheiros têm de estar no lixo (409 DMS_FILE_NOT_IN_TRASH caso contrário). Irreversível; devolve o número de ficheiros (purged).",
+  "obrigatorios": [
+   {
+    "nome": "file_ids",
+    "onde": "corpo",
+    "descricao": "IDs de ficheiros no lixo."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "POST /dms/files/share": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Envia ficheiros do DMS por email como anexos.",
+  "explicacao": "Envia os ficheiros como anexos de um email, com a configuração de email da empresa. O envio não se desfaz.",
+  "obrigatorios": [
+   {
+    "nome": "file_ids",
+    "onde": "corpo",
+    "descricao": "IDs dos ficheiros."
+   },
+   {
+    "nome": "to",
+    "onde": "corpo",
+    "descricao": "Emails dos destinatários."
+   },
+   {
+    "nome": "subject",
+    "onde": "corpo",
+    "descricao": "Assunto."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "body",
+    "descricao": "Texto do email (HTML)."
+   },
+   {
+    "nome": "cc / bcc",
+    "descricao": "Cópia e cópia oculta."
+   }
+  ],
+  "exemplo": null
+ },
+ "POST /dms/files/trash": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Envia ficheiros do DMS para o lixo.",
+  "explicacao": "Marca os ficheiros como estando no lixo; ao fim de 30 dias são eliminados. A API não tem rota para os tirar do lixo. Devolve o número de ficheiros (trashed).",
+  "obrigatorios": [
+   {
+    "nome": "file_ids",
+    "onde": "corpo",
+    "descricao": "IDs dos ficheiros."
+   }
+  ],
+  "filtros": [],
+  "exemplo": {
+   "corpo": {
+    "file_ids": [
+     101
+    ]
+   }
+  }
+ },
+ "POST /dms/files/{file}/approvals/answer": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Responde ao pedido do próprio utilizador num ficheiro do DMS.",
+  "explicacao": "O utilizador autenticado responde ao seu pedido: approved ou rejected numa aprovação, acknowledged numa tomada de conhecimento. Uma aprovação só se responde depois das anteriores. 403 DMS_APPROVAL_NOT_ASSIGNED se o ficheiro não tiver pedido para o utilizador.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "decision",
+    "onde": "corpo",
+    "descricao": "approved, rejected ou acknowledged."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "comments",
+    "descricao": "Comentários (máximo 255)."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "decision": "approved"
+   }
+  }
+ },
+ "POST /dms/files/{file}/approvals/notifications": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Envia por email os pedidos de um ficheiro do DMS aos colaboradores.",
+  "explicacao": "Envia o email de pedido de aprovação ou de tomada de conhecimento a cada colaborador e marca o pedido como avisado. Sem employee_ids, só aos que ainda não foram avisados.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "employee_ids",
+    "descricao": "Colaboradores a avisar."
+   }
+  ],
+  "exemplo": null
+ },
+ "POST /dms/files/{file}/archive": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Arquiva um ficheiro do DMS numa pasta.",
+  "explicacao": "Move o ficheiro para a pasta e grava a classificação (modo de arquivo archive_only): assunto, entidade relacionada, data do documento, notas e oportunidade CRM.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "folder_id",
+    "onde": "corpo",
+    "descricao": "ID da pasta."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "description",
+    "descricao": "Assunto (mantém-se se omitido)."
+   },
+   {
+    "nome": "entity_type / entity_id",
+    "descricao": "Entidade relacionada."
+   },
+   {
+    "nome": "document_date",
+    "descricao": "Data do documento."
+   },
+   {
+    "nome": "notes",
+    "descricao": "Notas."
+   },
+   {
+    "nome": "opportunity_id",
+    "descricao": "Oportunidade CRM."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "folder_id": 1,
+    "entity_type": "F",
+    "entity_id": 123,
+    "document_date": "2026-12-01"
+   }
+  }
+ },
+ "POST /dms/files/{file}/document-link": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Liga um ficheiro do DMS a um documento de compra existente.",
+  "explicacao": "Arquiva o ficheiro ligado a um documento de compra que existe e não está anulado (modo management). Sem folder_id, usa a pasta da regra de documentos do tipo e fornecedor. Os documentos possíveis vêm de GET /dms/linkable-documents.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "document_type",
+    "onde": "corpo",
+    "descricao": "Tipo do documento de compra (ex. FAF)."
+   },
+   {
+    "nome": "document_number",
+    "onde": "corpo",
+    "descricao": "Número interno do documento."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "folder_id",
+    "descricao": "Pasta de destino."
+   },
+   {
+    "nome": "description / entity_type / entity_id / notes / opportunity_id",
+    "descricao": "Classificação do ficheiro."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "document_type": "FAF",
+    "document_number": 12
+   }
+  }
+ },
+ "POST /dms/files/{file}/purchase-document": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Cria um documento de compra a partir de um ficheiro do DMS e arquiva-o.",
+  "explicacao": "Cria o documento de compra como POST /purchases/documents/{type} e arquiva o ficheiro ligado a ele (modo management). A entidade relacionada fica o fornecedor e a data do documento a data indicada. Os campos do documento vão em document (supplier_id, date, lines com article_id e quantity; opcionais number_on_supplier, due_date, payment_method, series, warehouse, ...). Cria um documento fiscal: valide os dados antes.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "document_type",
+    "onde": "corpo",
+    "descricao": "Tipo do documento de compra a criar."
+   },
+   {
+    "nome": "document.supplier_id",
+    "onde": "corpo",
+    "descricao": "ID do fornecedor."
+   },
+   {
+    "nome": "document.date",
+    "onde": "corpo",
+    "descricao": "Data do documento."
+   },
+   {
+    "nome": "document.lines",
+    "onde": "corpo",
+    "descricao": "Linhas com article_id e quantity."
+   }
+  ],
+  "filtros": [],
+  "exemplo": {
+   "corpo": {
+    "document_type": "FAF",
+    "document": {
+     "supplier_id": 123,
+     "date": "2026-12-01",
+     "number_on_supplier": "FT 2026/1",
+     "lines": [
+      {
+       "article_id": "REF-001",
+       "quantity": 1,
+       "unit_price": 10
+      }
+     ]
+    }
+   }
+  }
+ },
+ "POST /dms/files/{file}/qr-code/read": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Lê o QR fiscal de um ficheiro do DMS e devolve um rascunho do documento de compra.",
+  "explicacao": "Descodifica o código QR fiscal português (enviado já lido em qr_decoded ou lido das páginas do PDF), guarda-o no ficheiro e devolve um rascunho do documento de compra. Não cria fornecedores nem artigos: um fornecedor desconhecido vem com id null. 422 se não houver QR legível.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "qr_decoded",
+    "descricao": "Texto do QR já descodificado."
+   }
+  ],
+  "exemplo": null
+ },
+ "POST /dms/files/{file}/recognitions": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Lê por OCR o texto de uma zona de um ficheiro do DMS.",
+  "explicacao": "Recorta uma zona de uma página (a zona guardada de um campo de um modelo de leitura, com template_id e field_id, ou coordenadas page, x, y, width, height) e devolve o texto reconhecido pelo serviço de OCR. 503 se o serviço estiver indisponível.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "template_id / field_id",
+    "descricao": "Zona guardada de um modelo."
+   },
+   {
+    "nome": "page / x / y / width / height",
+    "descricao": "Zona explícita, em píxeis da imagem da página."
+   }
+  ],
+  "exemplo": null
+ },
+ "POST /dms/files/{file}/supplier-resolution": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Devolve o fornecedor com um NIF e cria-o a partir do VIES se não existir.",
+  "explicacao": "Procura o fornecedor ativo com o NIF português; se não existir, cria-o com os dados do VIES. supplier_id vem null quando o VIES também não tem o NIF.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "tax_id",
+    "onde": "corpo",
+    "descricao": "NIF português, sem prefixo do país."
+   }
+  ],
+  "filtros": [],
+  "exemplo": {
+   "corpo": {
+    "tax_id": "500000000"
+   }
+  }
+ },
+ "POST /dms/folders": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Cria uma pasta no DMS.",
+  "explicacao": "Cria a pasta (de topo ou dentro de parent_id). Devolve 201 com a pasta e o caminho.",
+  "obrigatorios": [
+   {
+    "nome": "name",
+    "onde": "corpo",
+    "descricao": "Nome da pasta (máximo 63 caracteres)."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "parent_id",
+    "descricao": "Pasta pai."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "name": "Contratos"
+   }
+  }
+ },
+ "POST /dms/index-tables": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Cria uma tabela de indexação no DMS.",
+  "explicacao": "Cria a tabela de indexação; os campos acrescentam-se depois em .../fields.",
+  "obrigatorios": [
+   {
+    "nome": "description",
+    "onde": "corpo",
+    "descricao": "Descrição da tabela."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "default_folder_id",
+    "descricao": "Pasta sugerida ao arquivar."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "description": "Contratos"
+   }
+  }
+ },
+ "POST /dms/index-tables/{table}/fields": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Acrescenta um campo a uma tabela de indexação do DMS.",
+  "explicacao": "Cria o campo; o nome da coluna (column) sai do rótulo.",
+  "obrigatorios": [
+   {
+    "nome": "table",
+    "onde": "caminho",
+    "descricao": "ID da tabela."
+   },
+   {
+    "nome": "label",
+    "onde": "corpo",
+    "descricao": "Rótulo do campo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "is_filter",
+    "descricao": "Serve de filtro na pesquisa."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "label": "Número do contrato",
+    "is_filter": true
+   }
+  }
+ },
+ "POST /dms/templates": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Cria um modelo de leitura no DMS.",
+  "explicacao": "Cria um modelo para uma tabela de indexação; as zonas definem-se depois em .../zones/{field}.",
+  "obrigatorios": [
+   {
+    "nome": "table_id",
+    "onde": "corpo",
+    "descricao": "ID da tabela de indexação."
+   },
+   {
+    "nome": "name",
+    "onde": "corpo",
+    "descricao": "Nome do modelo."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "is_active",
+    "descricao": "Ativo (omissão true)."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "table_id": 1,
+    "name": "Contrato padrão"
+   }
+  }
+ },
+ "POST /hr/schedules": {
+  "area": "Recursos humanos",
+  "descricao": "Cria um horário de RH com a semana inteira e, opcionalmente, as atribuições.",
+  "explicacao": "Cria um horário com a semana inteira e, opcionalmente, as atribuições, numa só transação. Uma entidade atribuída a outro horário passa para este e aparece em replaced. Cada intervalo ou pausa com problema dá 422 no seu caminho (days.<d>.intervals.<i>) com um código (time_required, end_before_start, overlapping, outside_day, ...); uma semana sem cada dia exatamente uma vez dá invalid_weekdays. Responde 201 com o horário.",
+  "obrigatorios": [
+   {
+    "nome": "name",
+    "onde": "corpo",
+    "descricao": "Nome (até 100 caracteres)."
+   },
+   {
+    "nome": "days",
+    "onde": "corpo",
+    "descricao": "A semana inteira (7 dias)."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "assignments",
+    "descricao": "{company, warehouses_ids, departments_ids, employees_ids}: a quem o horário se aplica."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "name": "Mecânica",
+    "days": [
+     {
+      "weekday": 0,
+      "intervals": []
+     },
+     {
+      "weekday": 1,
+      "intervals": [
+       {
+        "start_time": "08:30",
+        "end_time": "12:30"
+       },
+       {
+        "start_time": "14:00",
+        "end_time": "18:30"
+       }
+      ]
+     },
+     {
+      "weekday": 2,
+      "intervals": [
+       {
+        "start_time": "08:30",
+        "end_time": "12:30"
+       },
+       {
+        "start_time": "14:00",
+        "end_time": "18:30"
+       }
+      ]
+     },
+     {
+      "weekday": 3,
+      "intervals": [
+       {
+        "start_time": "08:30",
+        "end_time": "12:30"
+       },
+       {
+        "start_time": "14:00",
+        "end_time": "18:30"
+       }
+      ]
+     },
+     {
+      "weekday": 4,
+      "intervals": [
+       {
+        "start_time": "08:30",
+        "end_time": "12:30"
+       },
+       {
+        "start_time": "14:00",
+        "end_time": "18:30"
+       }
+      ]
+     },
+     {
+      "weekday": 5,
+      "intervals": [
+       {
+        "start_time": "08:30",
+        "end_time": "12:30"
+       },
+       {
+        "start_time": "14:00",
+        "end_time": "18:30"
+       }
+      ]
+     },
+     {
+      "weekday": 6,
+      "intervals": []
+     }
+    ]
+   }
+  }
+ },
+ "POST /profile/photo": {
+  "area": "Empresa, parâmetros e utilitários",
+  "descricao": "Carrega ou substitui a foto do utilizador autenticado.",
+  "explicacao": "Guarda a foto do utilizador autenticado, substituindo a anterior. Aceita JPG, PNG ou GIF até 110000 bytes, em multipart/form-data no campo file; outro formato dá 422. Devolve o perfil com has_photo true.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "corpo",
+    "descricao": "Imagem (multipart/form-data)."
+   }
+  ],
+  "filtros": [],
+  "exemplo": null
+ },
+ "POST /stocks/articles/{article}/barcodes": {
+  "area": "Artigos",
+  "descricao": "Acrescenta um ou vários códigos de barras secundários a um artigo.",
+  "explicacao": "Atribui um código (barcode) ou um lote (barcodes) como códigos de barras secundários do artigo, com a mesma verificação da ficha: um código já usado por outro artigo, como referência, código principal ou secundário, é recusado com 409. Todos os códigos são verificados antes de gravar, por isso o lote fica todo ou nada. Notifica o WMS quando o módulo WMSO está ativo. Responde 201 com os códigos acrescentados.",
+  "obrigatorios": [
+   {
+    "nome": "article",
+    "onde": "caminho",
+    "descricao": "Código do artigo."
+   },
+   {
+    "nome": "barcode ou barcodes",
+    "onde": "corpo",
+    "descricao": "Um código, ou uma lista de códigos."
+   }
+  ],
+  "filtros": [],
+  "exemplo": {
+   "corpo": {
+    "barcodes": [
+     "5601234567890",
+     "5601234567891"
+    ]
+   }
+  }
+ },
+ "POST /stocks/articles/{article}/suppliers": {
+  "area": "Artigos",
+  "descricao": "Associa um fornecedor a um artigo, com referência e preço de compra.",
+  "explicacao": "Cria a associação artigo-fornecedor com as regras do separador Fornecedores da ficha do artigo. A unidade é, por omissão, a do artigo e os descontos em falta ficam 0. Com preferential true, os outros fornecedores do artigo deixam de ser preferenciais, na mesma transação e só depois de todas as validações. Devolve 409 se o artigo já tiver o fornecedor nessa unidade e 422 se o fornecedor não existir. Responde 201 com a associação.",
+  "obrigatorios": [
+   {
+    "nome": "article",
+    "onde": "caminho",
+    "descricao": "Código do artigo."
+   },
+   {
+    "nome": "supplier_id",
+    "onde": "corpo",
+    "descricao": "ID do fornecedor."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "unit",
+    "descricao": "Unidade da associação; por omissão a do artigo."
+   },
+   {
+    "nome": "preferential",
+    "descricao": "true torna-o o fornecedor preferencial (os outros deixam de o ser)."
+   },
+   {
+    "nome": "supplier_article_code",
+    "descricao": "Referência do artigo no fornecedor."
+   },
+   {
+    "nome": "supplier_barcode",
+    "descricao": "Código de barras do fornecedor."
+   },
+   {
+    "nome": "price",
+    "descricao": "Preço de compra."
+   },
+   {
+    "nome": "agreed_price",
+    "descricao": "Preço acordado."
+   },
+   {
+    "nome": "currency_id",
+    "descricao": "Moeda (ex. EUR)."
+   },
+   {
+    "nome": "discount1 a discount5",
+    "descricao": "Descontos (%); os não enviados ficam 0."
+   },
+   {
+    "nome": "rappel / min_order_qty / order_multiple / supint_stock",
+    "descricao": "Condições de compra."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "supplier_id": 12,
+    "supplier_article_code": "F-1001",
+    "price": 10.5,
+    "preferential": true
+   }
+  }
+ },
+ "POST /tables/purchase-document-type-mappings": {
+  "area": "Tabelas de apoio",
+  "descricao": "Cria uma correspondência entre o tipo de documento do fornecedor e o tipo de compra.",
+  "explicacao": "Cria uma correspondência. O destino tem de ser um tipo de documento de compra que mexe na conta corrente e não seja um recibo (422). Devolve 409 se já existir uma para a mesma origem e fornecedor, ou uma de origem não definida. Responde 201 com a correspondência e o seu id.",
+  "obrigatorios": [
+   {
+    "nome": "destination_document_type",
+    "onde": "corpo",
+    "descricao": "Tipo de documento de compra de destino."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "origin_document_type",
+    "descricao": "Tipo do documento do fornecedor (ex. FT, FR, FS, NC); omitido, origem não definida."
+   },
+   {
+    "nome": "supplier_id",
+    "descricao": "Fornecedor; omitido, vale para todos."
+   },
+   {
+    "nome": "accounting_article_id",
+    "descricao": "Artigo usado no lançamento."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "origin_document_type": "FT",
+    "destination_document_type": "FAF",
+    "supplier_id": 12
+   }
+  }
+ },
+ "POST /workshop/appointments/{id}/convert-from-crm": {
+  "area": "Oficina — agenda e mecânicos",
+  "descricao": "Transforma uma marcação CRM numa marcação de oficina, na mesma marcação.",
+  "explicacao": "Transforma a marcação CRM id numa marcação de oficina com os dados de oficina do pedido, na mesma marcação: o número, as faltas, os reagendamentos e o relatório CRM mantêm-se e não se cria outra marcação. O corpo é o da criação de uma marcação, sem plan (422) e sem rescheduled_from. É validado com as regras da agenda da oficina, cria a Ordem de Serviço conforme as definições da agenda e envia as notificações pedidas, como ao criar. Um campo omitido mantém o valor guardado; interventions e checklists só substituem os guardados quando enviados. Devolve 404 se a marcação não existir.",
+  "obrigatorios": [
+   {
+    "nome": "id",
+    "onde": "caminho",
+    "descricao": "ID da marcação CRM."
+   },
+   {
+    "nome": "subject",
+    "onde": "corpo",
+    "descricao": "Título."
+   },
+   {
+    "nome": "start",
+    "onde": "corpo",
+    "descricao": "Início, Y-m-d H:i."
+   },
+   {
+    "nome": "end",
+    "onde": "corpo",
+    "descricao": "Fim, Y-m-d H:i."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "vehicle_plate",
+    "descricao": "Matrícula."
+   },
+   {
+    "nome": "employee_id",
+    "descricao": "Mecânico."
+   },
+   {
+    "nome": "customer_id",
+    "descricao": "Cliente."
+   },
+   {
+    "nome": "interventions",
+    "descricao": "Intervenções [{id, time, sequence, extra_description}]."
+   },
+   {
+    "nome": "reception_date / delivery_date",
+    "descricao": "Entrada e entrega previstas da viatura."
+   },
+   {
+    "nome": "notify_send_email / notify_send_sms",
+    "descricao": "Notificar o cliente."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "subject": "Revisão",
+    "start": "2027-03-01 10:00",
+    "end": "2027-03-01 11:00",
+    "vehicle_plate": "AA-00-AA"
+   }
+  }
+ },
+ "POST /workshop/internal-events": {
+  "area": "Oficina — agenda e mecânicos",
+  "descricao": "Cria um evento interno na agenda da oficina para um ou mais colaboradores.",
+  "explicacao": "Cria um evento interno (reunião, formação, indisponibilidade) que segue as regras das marcações: feriados, férias e ausências, horário e pausas de cada colaborador, com 409 quando um o recusa. Um evento bloqueante (blocking) é recusado com 409 se cobrir uma marcação de um dos colaboradores, e as marcações passam a ser recusadas por cima dele. A agenda (GET /workshop/appointments) mostra o evento uma vez por colaborador, com type internal. Com recurrence ({frequency daily, weekly ou monthly e exatamente um de until ou count}) repete-se; se uma ocorrência for recusada, nenhuma é criada. Responde 201 com o evento.",
+  "obrigatorios": [
+   {
+    "nome": "subject",
+    "onde": "corpo",
+    "descricao": "Título."
+   },
+   {
+    "nome": "start",
+    "onde": "corpo",
+    "descricao": "Início, Y-m-d H:i."
+   },
+   {
+    "nome": "end",
+    "onde": "corpo",
+    "descricao": "Fim, Y-m-d H:i."
+   },
+   {
+    "nome": "blocking",
+    "onde": "corpo",
+    "descricao": "true impede marcações no período."
+   },
+   {
+    "nome": "employee_ids",
+    "onde": "corpo",
+    "descricao": "Colaboradores abrangidos."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "category_id",
+    "descricao": "Código da categoria de evento de marcação."
+   },
+   {
+    "nome": "all_day",
+    "descricao": "Evento de dia inteiro."
+   },
+   {
+    "nome": "notes",
+    "descricao": "Observações."
+   },
+   {
+    "nome": "recurrence",
+    "descricao": "Repetição: frequency e until ou count."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "subject": "Formação",
+    "start": "2027-03-02 10:00",
+    "end": "2027-03-02 11:00",
+    "blocking": true,
+    "employee_ids": [
+     11
+    ]
+   }
+  }
+ },
+ "PUT /dms/files/{file}/approvals/{employee}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Pede a um colaborador a aprovação ou a tomada de conhecimento de um ficheiro.",
+  "explicacao": "Cria ou substitui o pedido do colaborador: tomada de conhecimento ou aprovação (um exclui o outro), obrigatoriedade, prazo e comentários. Um pedido novo fica no fim da ordem. Não envia email (ver .../approvals/notifications).",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "employee",
+    "onde": "caminho",
+    "descricao": "ID do colaborador."
+   },
+   {
+    "nome": "kind",
+    "onde": "corpo",
+    "descricao": "knowledge ou approval."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "is_required",
+    "descricao": "Resposta obrigatória."
+   },
+   {
+    "nome": "due_date",
+    "descricao": "Prazo."
+   },
+   {
+    "nome": "comments",
+    "descricao": "Comentários (máximo 255)."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "kind": "approval",
+    "is_required": true,
+    "due_date": "2026-12-31"
+   }
+  }
+ },
+ "PUT /dms/files/{file}/index-record": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Indexa um ficheiro do DMS numa tabela de indexação.",
+  "explicacao": "Grava os valores do ficheiro na tabela de indexação e arquiva-o (modo indexed). Os valores vão por coluna (campo column dos campos da tabela); colunas desconhecidas são recusadas. Sem folder_id, usa a pasta por omissão da tabela.",
+  "obrigatorios": [
+   {
+    "nome": "file",
+    "onde": "caminho",
+    "descricao": "ID do ficheiro DMS (campo id de GET /dms/files)."
+   },
+   {
+    "nome": "table_id",
+    "onde": "corpo",
+    "descricao": "ID da tabela de indexação."
+   },
+   {
+    "nome": "values",
+    "onde": "corpo",
+    "descricao": "Valores por coluna."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "folder_id",
+    "descricao": "Pasta de destino."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "table_id": 1,
+    "values": {
+     "numero_contrato": "123"
+    }
+   }
+  }
+ },
+ "PUT /dms/templates/{template}/zones/{field}": {
+  "area": "DMS — gestão documental e OCR",
+  "descricao": "Cria ou substitui a zona de um campo num modelo de leitura do DMS.",
+  "explicacao": "Define a zona lida para o campo de indexação, em píxeis da imagem da página.",
+  "obrigatorios": [
+   {
+    "nome": "template",
+    "onde": "caminho",
+    "descricao": "ID do modelo."
+   },
+   {
+    "nome": "field",
+    "onde": "caminho",
+    "descricao": "ID do campo."
+   },
+   {
+    "nome": "x / y / width / height",
+    "onde": "corpo",
+    "descricao": "Posição e tamanho da zona."
+   }
+  ],
+  "filtros": [
+   {
+    "nome": "page",
+    "descricao": "Página (omissão 1)."
+   },
+   {
+    "nome": "is_active",
+    "descricao": "Lida (omissão true)."
+   }
+  ],
+  "exemplo": {
+   "corpo": {
+    "x": 10,
+    "y": 20,
+    "width": 100,
+    "height": 30
    }
   }
  }

@@ -1095,7 +1095,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         confirm: bool = False,
     ) -> dict[str, Any]:
         """Anula um documento de venda inteiro (`PATCH
-        /sales/documents/{tipo}/{numero}/delete`): fica com "state" "ANU"
+        /sales/documents/{tipo}/{numero}/cancel`): fica com "state" "ANU"
         e "is_canceled" true, mas o registo mantém-se (trilho de
         auditoria). Não há tool para desfazer a anulação. Para creditar
         só parte (linhas ou quantidades) ou emitir um documento de
@@ -1156,7 +1156,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 "documento_atual": documento_atual.get("data", {}),
             }
 
-        resposta = await client.patch(f"/sales/documents/{tipo}/{numero}/delete", json=dados)
+        resposta = await client.patch(f"/sales/documents/{tipo}/{numero}/cancel", json=dados)
         response = await client.get(f"/sales/documents/{tipo}/{numero}")
         resultado = {
             "mensagem": (resposta or {}).get("data", {}).get("message"),

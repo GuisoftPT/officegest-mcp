@@ -8,21 +8,22 @@ disponíveis quando o agente os ativa (`ativar_grupo_tools`) ou com
 `OFFICEGEST_TOOLSETS`. A descrição completa de cada tool (parâmetros,
 respostas, avisos) é a que o agente recebe e está no docstring da função.
 
-**471 tools no total.**
+**564 tools no total.**
 
 | Grupo | Tools | Ativo por omissão | Conteúdo |
 |---|---|---|---|
-| [clientes](#clientes) | 22 | sim | Clientes: pesquisa, ficha, moradas, contactos, saldo, dívidas, preços e histórico. |
+| [clientes](#clientes) | 23 | sim | Clientes: pesquisa, ficha, moradas, contactos, saldo, dívidas, preços e histórico. |
 | [entidades](#entidades) | 47 | a pedido | Fornecedores, colaboradores, prospects, comerciais e contactos. |
-| [stock](#stock) | 80 | a pedido | Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos. |
-| [compras](#compras) | 17 | a pedido | Documentos e rascunhos de compra; relatórios de compras e do que devemos. |
+| [stock](#stock) | 86 | a pedido | Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos. |
+| [compras](#compras) | 24 | a pedido | Documentos e rascunhos de compra, anulações, correspondência de tipos; relatórios de compras e do que devemos. |
 | [vendas](#vendas) | 54 | sim | Documentos de venda, recibos, rascunhos, anulações e relatórios de vendas, margem e objetivos. |
 | [crm](#crm) | 25 | a pedido | Marcações CRM, categorias, tipos de tarefa, oportunidades e plano de atividades. |
-| [oficina](#oficina) | 116 | a pedido | Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções e relatórios de oficina. |
-| [rh](#rh) | 6 | a pedido | Férias e ausências de colaboradores. |
+| [oficina](#oficina) | 125 | a pedido | Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções e relatórios de oficina. |
+| [rh](#rh) | 13 | a pedido | Férias, ausências e horários de trabalho de colaboradores. |
 | [contabilidade](#contabilidade) | 4 | a pedido | Centros de custo. |
 | [anexos](#anexos) | 6 | a pedido | Anexos e categorias de anexos. |
-| [utils](#utils) | 20 | a pedido | Dados da empresa, licença, parâmetros de cada módulo, email/SMS, dashboard, permissões e agente externo. |
+| [dms](#dms) | 59 | a pedido | Gestão documental: ficheiros PDF, pastas, aprovações, indexação e regras de arquivo. |
+| [utils](#utils) | 24 | a pedido | Dados da empresa, licença, parâmetros de cada módulo, email/SMS, dashboard, permissões, perfil do utilizador e agente externo. |
 | [drive360](#drive360) | 1 | a pedido | Definições Drive360. |
 | [tabelas](#tabelas) | 11 | sim | Tabelas de apoio (países, IVA, pagamentos, séries, motivos, estados...). |
 | [ecoauto](#ecoauto) | 15 | a pedido | EcoAuto: processos de abate e desmantelamento de viaturas, peças e checklists. |
@@ -51,6 +52,7 @@ Clientes: pesquisa, ficha, moradas, contactos, saldo, dívidas, preços e histó
 | `criar_morada_cliente` | escrita | Adiciona uma morada adicional (ex. |
 | `listar_areas_negocio_cliente` | leitura | Lista as áreas de negócio associadas a um cliente (`GET /entities/customers/{id}/business-areas`). |
 | `listar_campos_extra_cliente` | leitura | Lista os campos extra (personalizados) definidos para clientes, com o valor de cada um neste cliente (`GET /entities/customers/{id}/extra-fields`). |
+| `listar_campos_obrigatorios_cliente` | leitura | Campos que a criação de um cliente exige nesta empresa (`GET /entities/customers/required-fields`): nome e país mais os ativados na configuração de campos obrigatórios de clientes, com os nomes da API. |
 | `listar_clientes` | leitura | Lista clientes com filtros por campo e operador — pesquisa parcial ("contém", "começa por"), intervalos de datas, listas de IDs —, por nome (`GET /entities/customers`). |
 | `listar_contactos_cliente` | leitura | Lista os contactos (telefones, emails, sites, redes sociais) de um cliente, com o principal de cada tipo e os usos (faturação, comercial, técnico, WhatsApp, envio de documentos) (`GET /entities/customers/{id}/contacts`). |
 | `listar_dividas_cliente` | leitura | Lista os documentos por pagar de um cliente, com valor em falta e dias de atraso (`GET /entities/customers/{id}/debits`). |
@@ -124,12 +126,14 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 
 | Tool | Tipo | O que faz |
 |---|---|---|
+| `adicionar_codigos_barras_artigo` | escrita | Acrescenta códigos de barras secundários a um artigo (`POST /stocks/articles/{id}/barcodes`), com a mesma verificação da ficha do artigo: um código já usado por outro artigo (como referência, código principal ou secundário) é recusado. |
 | `adicionar_componente_kit` | escrita | Acrescenta um componente a um kit de venda (`POST /stocks/articles/{id}/kits`), na linha livre seguinte. |
 | `adicionar_linhas_contagem_stock` | escrita | Regista quantidades contadas numa contagem de inventário aberta (`POST /stocks/recounts/{id}/lines`). |
 | `associar_grupo_campos_extra_artigo` | escrita | Liga um grupo de campos extra a um artigo e cria os campos desse grupo vazios (`POST /stocks/articles/{id}/extra-fields`). |
 | `atualizar_artigo` | escrita | Altera campos de um artigo existente e devolve a ficha completa atualizada (`PATCH /stocks/articles/{id}`; a tool faz um GET a seguir, porque o PATCH não devolve corpo). |
 | `atualizar_campos_extra_artigo` | escrita | Preenche ou altera campos extra (personalizados) de um artigo (`PATCH /stocks/articles/{id}/extra-fields`). |
 | `atualizar_familia` | escrita | Altera o nome ou as percentagens de uma família de artigos existente (`PATCH /stocks/families/{id}`). |
+| `atualizar_fornecedor_artigo` | escrita | Altera a associação de um fornecedor a um artigo (`PATCH /stocks/articles/{id}/suppliers/{fornecedor}`): só muda o que enviares; um desconto não enviado mantém-se (envia 0 para o limpar). |
 | `atualizar_foto_artigo` | escrita | Carrega ou substitui a foto de um artigo (`POST /stocks/articles/{id}/photo`). |
 | `atualizar_marca_artigo` | escrita | Altera uma marca de artigo existente (`PATCH /stocks/brands/{id}`). |
 | `atualizar_modelo_etiqueta` | escrita | Altera um modelo de etiqueta existente (`PATCH /stocks/label-templates/{id}`). |
@@ -145,6 +149,7 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 | `criar_complementar_artigo` | escrita | Associa um artigo como complementar (venda adicional sugerida) de outro artigo (`POST /stocks/articles/{id}/complementaries`). |
 | `criar_desmontagem_kit` | escrita | Desmonta unidades de um kit nos seus componentes (`POST /stocks/articles/{id}/kits/decompose`): uma saída de stock do kit e uma entrada por armazém de componente, numa só transação. |
 | `criar_familia` | escrita | Cria uma família de artigos, o 1.º nível da hierarquia (`POST /stocks/families`). |
+| `criar_fornecedor_artigo` | escrita | Associa um fornecedor a um artigo (`POST /stocks/articles/{id}/suppliers`), como no separador Fornecedores da ficha do artigo. |
 | `criar_lote_artigo` | escrita | Regista um lote novo num artigo (`POST /stocks/articles/{id}/lots`). |
 | `criar_marca_artigo` | escrita | Cria uma marca de artigos (`POST /stocks/brands`); só o nome é obrigatório. |
 | `criar_modelo_etiqueta` | escrita | Cria um modelo de etiqueta para impressão de códigos de barras (`POST /stocks/label-templates`). |
@@ -155,6 +160,8 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 | `criar_unidade_medida` | escrita | Cria uma unidade de medida (`POST /stocks/measurement-units`). |
 | `criar_varios_artigos` | escrita | Cria vários artigos num só pedido (`POST /stocks/articles/bulk/create`), com o resultado de cada um (criado ou erro). |
 | `eliminar_artigo` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE um artigo (`DELETE /stocks/articles/{id}`). |
+| `eliminar_codigo_barras_artigo` | **eliminação/anulação** | Retira um código de barras secundário de um artigo (`DELETE /stocks/articles/{id}/barcodes`). |
+| `eliminar_fornecedor_artigo` | **eliminação/anulação** | Retira a associação de um fornecedor a um artigo (`DELETE /stocks/articles/{id}/suppliers/{fornecedor}`). |
 | `eliminar_marca_artigo` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE uma marca de artigo (`DELETE /stocks/brands/{id}`). |
 | `eliminar_modelo_etiqueta` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE um modelo de etiqueta (`DELETE /stocks/label-templates/{id}`). |
 | `eliminar_unidade_medida` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE uma unidade de medida (`DELETE /stocks/measurement-units/{id}`). |
@@ -165,6 +172,7 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 | `listar_artigos_kit` | leitura | Pesquisa no catálogo os artigos que SÃO kits (artigo "pai" de um kit de venda) (`GET /stocks/articles/kits`). |
 | `listar_campanhas_preco_artigo` | leitura | Lista as campanhas/regras de preço especiais de um artigo: preços fixos ou descontos sobre o preço base, gerais ou por classificação de cliente e condição de pagamento (`GET /stocks/articles/{id}/prices-table`). |
 | `listar_campos_extra_artigo` | leitura | Grupos de campos extra de um artigo e o valor de cada campo (`GET /stocks/articles/{id}/extra-fields`). |
+| `listar_codigos_barras_artigo` | leitura | Códigos de barras de um artigo (`GET /stocks/articles/{id}/barcodes`): primeiro o principal ("is_main" true, se o artigo tiver), depois os secundários por ordem. |
 | `listar_complementares_artigo` | leitura | Lista os artigos complementares de um artigo, sugeridos como venda adicional (`GET /stocks/articles/{id}/complementaries`). |
 | `listar_composicao_artigo` | leitura | Lista os conjuntos (sets) em que um artigo entra como componente (`GET /stocks/articles/{id}/sets`). |
 | `listar_contagens_stock` | leitura | Lista as contagens de inventário (contagens físicas de stock num armazém) e o seu estado, com filtro por armazém, estado, datas e âmbito (`GET /stocks/recounts`). |
@@ -207,18 +215,25 @@ Artigos, famílias, marcas, unidades, stock por armazém, preços e movimentos.
 
 ## compras
 
-Documentos e rascunhos de compra; relatórios de compras e do que devemos.
+Documentos e rascunhos de compra, anulações, correspondência de tipos; relatórios de compras e do que devemos.
 
 | Tool | Tipo | O que faz |
 |---|---|---|
+| `anular_documento_compra` | **eliminação/anulação** | Anula um documento de compra (fatura de fornecedor, guia, nota de crédito...) (`PATCH /purchases/documents/{tipo}/{numero}/cancel`): fica com "state" "ANU" e o motivo; nada é apagado. |
+| `anular_recibo_compra` | **eliminação/anulação** | Anula um recibo de fornecedor (ex. |
+| `atualizar_correspondencia_tipo_compra` | escrita | Altera uma correspondência de tipo de documento de compra (`PATCH /tables/purchase-document-type-mappings/{id}`); só muda o que enviares. |
 | `concluir_linhas_encomenda_fornecedor` | escrita | Dá linhas de uma encomenda a fornecedor como totalmente entregues, como a caixa de fechar linha na grelha do documento (`POST /purchases/documents/{tipo}/{numero}/close-lines`). |
+| `criar_correspondencia_tipo_compra` | escrita | Cria uma correspondência entre o tipo de documento do fornecedor e o tipo de compra em que é lançado (`POST /tables/purchase-document-type-mappings`). |
 | `criar_documento_compra` | escrita | Cria um documento de compra definitivo — fatura de fornecedor, nota de crédito, etc. |
 | `criar_documento_compra_simplificado` | escrita | Cria um rascunho ou um documento de compra final só com os campos mínimos (`POST /purchases/drafts-lite`): fornecedor, artigos, quantidades e, se quiseres, preços; ex. |
 | `criar_rascunho_compra` | escrita | Cria um rascunho (não definitivo) de documento de compra (`POST /purchases/drafts/{tipo}`). |
+| `eliminar_correspondencia_tipo_compra` | **eliminação/anulação** | Elimina uma correspondência de tipo de documento de compra (`DELETE /tables/purchase-document-type-mappings/{id}`). |
 | `ler_fatura_fornecedor` | escrita | Lê uma fatura de fornecedor em PDF com o OCR do Officegest (módulo DMS) e devolve os dados já cruzados com o ERP (`POST /dms/ocr` e `GET /dms/ocr/{id}`): fornecedor (e se já existe), número e datas da fatura, se já foi importada e as linhas (artigo, quantidade, preço, IVA). |
+| `listar_correspondencias_tipo_compra` | leitura | Correspondências entre o tipo de documento do fornecedor (o que vem no e-Fatura ou no documento recebido, ex. |
 | `listar_linhas_pendentes_compra` | leitura | Linhas de documentos de compra já criados, de um fornecedor, armazém e tipo, com quantidade ainda por entregar/processar (`quantity_to_deliver` > 0) (`POST /purchases/documents/{tipo}/pending-lines`). |
 | `listar_tipos_documento_compra` | leitura | Lista os tipos de documento de compra aceites e os seus códigos (`POST /purchases/drafts` com corpo vazio; só devolve a lista). |
 | `listar_tipos_documento_compra_simplificado` | leitura | Lista os tipos de documento que o utilizador pode criar com `criar_documento_compra_simplificado` (`GET /purchases/drafts-lite/allowed-types`): depende da configuração da empresa e das permissões dele. |
+| `obter_correspondencia_tipo_compra` | leitura | Uma correspondência de tipo de documento de compra pelo "id" (`GET /tables/purchase-document-type-mappings/{id}`). |
 | `obter_leitura_fatura_fornecedor` | leitura | Resultado de uma leitura OCR de fatura de fornecedor já iniciada com `ler_fatura_fornecedor` (`GET /dms/ocr/{id}`). |
 | `relatorio_artigos_compra_por_grupo` | leitura | Quantidade, valor sem IVA, IVA e total das compras de um período por grupo: loja, série, estado, família, fornecedor, marca, oportunidade, setor de atividade, artigo ou centro de custo (`GET /purchases/reports/articles-by-document/groups`), do maior para o menor, com os totais de todos os grupos em "totais". |
 | `relatorio_artigos_por_documento_compra` | leitura | Linhas de artigo dos documentos de compra de um período — artigo, quantidade, preço unitário, totais e família, uma entrada por linha de documento, paginada (`GET /purchases/reports/articles-by-document`). |
@@ -236,7 +251,7 @@ Documentos de venda, recibos, rascunhos, anulações e relatórios de vendas, ma
 | Tool | Tipo | O que faz |
 |---|---|---|
 | `adicionar_registo_acao_documento` | escrita | Acrescenta uma entrada ao registo de ações (log) de um documento de venda (`POST /sales/action-log`), ex. |
-| `anular_documento_venda` | **eliminação/anulação** | Anula um documento de venda inteiro (`PATCH /sales/documents/{tipo}/{numero}/delete`): fica com "state" "ANU" e "is_canceled" true, mas o registo mantém-se (trilho de auditoria). |
+| `anular_documento_venda` | **eliminação/anulação** | Anula um documento de venda inteiro (`PATCH /sales/documents/{tipo}/{numero}/cancel`): fica com "state" "ANU" e "is_canceled" true, mas o registo mantém-se (trilho de auditoria). |
 | `anular_recibo` | **eliminação/anulação** | Anula um recibo e reverte o pagamento que registou (`PATCH /sales/receipts/{tipo}/{numero}/cancel`): o recibo fica com "state" "ANU" e "canceled" true, e os documentos que pagou voltam a `listar_pagamentos_pendentes` com "amount_paid" 0. |
 | `atualizar_documento_venda` | escrita | Marca um documento de venda como integrado, ou não, num sistema externo (ex. |
 | `atualizar_estado_documento_venda` | escrita | Muda o estado de um documento de venda, ex. |
@@ -338,6 +353,7 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `atualizar_combustivel` | escrita | Altera parcialmente um tipo de combustível (`PATCH /workshop/fuels/{id}`). |
 | `atualizar_definicoes_agenda_oficina` | escrita | Altera um perfil de visualização da agenda de oficina — que campos aparecem em cada marcação — e torna-o o perfil ativo do utilizador autenticado (`PATCH /workshop/agenda-settings`). |
 | `atualizar_estado_ordem_servico` | escrita | Muda o estado de uma Ordem de Serviço (OS) por transição explícita (`PATCH /workshop/service-orders/{numero}/status`). |
+| `atualizar_evento_interno_oficina` | escrita | Altera um evento interno da agenda da oficina para todos os seus colaboradores (`PATCH /workshop/internal-events/{id}`); só muda o que enviares e cada campo é verificado com os gravados, com as mesmas regras de `criar_evento_interno_oficina`. |
 | `atualizar_intervencao` | escrita | Altera parcialmente uma intervenção do catálogo da oficina (`PATCH /workshop/interventions/{id}`). |
 | `atualizar_item_checklist_ordem_servico` | escrita | Marca ou desmarca um item de checklist de uma Ordem de Serviço (OS) e/ou define as suas observações (`PATCH /workshop/service-orders/{numero}/checklists/{checklist}/items/{item}`). |
 | `atualizar_marca_viatura` | escrita | Altera uma marca de viatura: nome, ativa ou marca de componentes (`PATCH /workshop/brands/{id}`). |
@@ -350,8 +366,10 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `atualizar_versao_viatura` | escrita | Altera parcialmente uma versão/motorização de viatura (`PATCH /workshop/versions/{id}`). |
 | `atualizar_viatura` | escrita | Altera os dados de uma viatura registada (`PATCH /workshop/vehicles/{matricula}`): marca, modelo, versão, combustível, proprietário, cliente de faturação e, em `extra`, VIN, cor, portas, data da matrícula ou km mensais. |
 | `concluir_intervencao_ordem_servico` | escrita | Marca uma intervenção de uma Ordem de Serviço (OS) como concluída (`PATCH /workshop/service-orders/{numero}/interventions/{sequencia}/complete`). |
+| `converter_marcacao_crm_oficina` | escrita | Transforma uma marcação da agenda CRM numa marcação de oficina, na mesma marcação (`POST /workshop/appointments/{id}/convert-from-crm`): o número, faltas, reagendamentos e relatório CRM mantêm-se e não se cria outra marcação. |
 | `criar_anexo_processo` | escrita | Envia um ficheiro (foto, vídeo ou documento) como anexo de um processo de oficina (`POST /workshop/processes/{id}/attachments`). |
 | `criar_combustivel` | escrita | Cria um tipo de combustível (`POST /workshop/fuels`). |
+| `criar_evento_interno_oficina` | escrita | Cria um evento interno na agenda da oficina (reunião, formação, indisponibilidade...) para um ou mais colaboradores (`POST /workshop/internal-events`). |
 | `criar_foto_viatura` | escrita | Junta uma fotografia JPEG aos anexos de uma viatura registada (`POST /workshop/vehicles/photos`). |
 | `criar_imagem_processo` | escrita | Envia uma imagem para o recurso de imagens de um processo de oficina (`POST /workshop/processes/{id}/images`). |
 | `criar_intervencao` | escrita | Acrescenta uma intervenção ao catálogo da oficina (ex. |
@@ -369,6 +387,7 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `criar_tempo_ordem_servico` | escrita | Regista um tempo (picagem) de um mecânico numa Ordem de Serviço (OS) (`POST /workshop/service-orders/{numero}/times`). |
 | `criar_versao_viatura` | escrita | Cria uma versão/motorização num modelo de viatura existente (`POST /workshop/versions`). |
 | `criar_viatura` | escrita | Regista uma viatura nova na oficina (`POST /workshop/vehicles`). |
+| `eliminar_evento_interno_oficina` | **eliminação/anulação** | Apaga um evento interno da agenda da oficina para todos os seus colaboradores (`DELETE /workshop/internal-events/{id}`). |
 | `eliminar_linha_extra_ordem_servico` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE uma linha extra (artigo/serviço) de uma Ordem de Serviço (OS) (`DELETE /workshop/service-orders/{numero}/extra-lines/{linha}`). |
 | `eliminar_marcacao_oficina` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE uma marcação de oficina (`DELETE /workshop/appointments/{id}`). |
 | `eliminar_nota_ordem_servico` | **eliminação/anulação** | ELIMINA PERMANENTEMENTE uma nota de uma Ordem de Serviço (OS) (`DELETE /workshop/service-orders/{numero}/notes/{id}`). |
@@ -378,6 +397,8 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `listar_anexos_processo` | leitura | Anexos (fotos, vídeos, documentos) de um processo de oficina, com link direto assinado (`GET /workshop/processes/{id}/attachments`). |
 | `listar_artigos_aplicados_viatura` | leitura | Recomendada para "que peças/serviços já foram aplicados nesta viatura?": junta o histórico já faturado com as linhas das Ordens de Serviço ainda abertas da mesma viatura (`GET /workshop/vehicles/{matricula}/articles` + `GET /workshop/service-orders` filtrado por matrícula). |
 | `listar_avisos_manutencao` | leitura | Avisos de manutenção configurados por viatura, com km ou data limite (ex. |
+| `listar_campos_obrigatorios_viatura` | leitura | Campos que o registo de uma viatura exige nesta empresa (`GET /workshop/vehicles/required-fields`): a matrícula mais os ativados na configuração da oficina, com os nomes usados ao registar. |
+| `listar_categorias_viatura` | leitura | Categorias de viatura (ligeiro, carrinha, furgão...) (`GET /workshop/vehicles/categories`): os valores de "category_id" das viaturas (`obter_viatura`, `procurar_viaturas`). |
 | `listar_checklists_oficina` | leitura | Catálogo de modelos de checklist da oficina (ex. |
 | `listar_checklists_ordem_servico` | leitura | Checklists atribuídos a uma Ordem de Serviço (OS), com o estado de cada item (`GET /workshop/service-orders/{numero}/checklists`). |
 | `listar_combustiveis` | leitura | Tipos de combustível configurados (ex. |
@@ -436,9 +457,12 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 | `relatorio_alertas_plano_manutencao` | leitura | Planos de manutenção pendentes que já estão devidos (`GET /workshop/reports/maintenance-plan-alerts`): o contador do plano está dentro da tolerância de km da leitura atual da viatura, ou a data limite cai na janela, ou o plano não tem data limite (estes vêm no fim). |
 | `relatorio_alertas_seguro` | leitura | Viaturas cujo seguro expira até daqui a N dias, incluindo apólices já expiradas há muito (sem limite inferior) (`GET /workshop/reports/insurance-alerts`). |
 | `relatorio_estados_ordens_servico` | leitura | Quadro de estados da oficina: uma entrada por Ordem de Serviço com estado, datas, viatura, intervenções, mecânicos com picagem ativa neste momento e documentos de venda ligados, filtrável por estado, armazém, departamento, série e datas (`GET /workshop/reports/service-order-statuses`). |
+| `relatorio_faturado_por_marca` | leitura | Total faturado e número de documentos por marca de viatura numa janela de datas do documento (`GET /workshop/reports/invoiced-by-brand`), os mesmos números do relatório "Marcas mais intervencionadas" da aplicação. |
+| `relatorio_intervencoes_oficina` | leitura | Ordens de serviço agregadas por tipo de intervenção numa janela de datas da OS (`GET /workshop/reports/interventions`): número de OS, horas previstas, picadas e faturadas, custo, venda faturada sem IVA e margem. |
 | `relatorio_marcas_atendidas_mes` | leitura | Número de Ordens de Serviço do mês civil corrente por marca de viatura (`GET /workshop/reports/brands-served-current-month`). |
 | `relatorio_objetivos_mao_obra_por_colaborador` | leitura | Horas de Ordens de Serviço e de tarefas de mecânico por colaborador e por mês, face ao objetivo mensal de horas de mão-de-obra (`GET /workshop/reports/objectives-by-employee`). |
 | `relatorio_ordens_servico_faturadas` | leitura | Número de Ordens de Serviço faturadas hoje (estado FAC), com valores faturados, comparação e série diária opcionais (`GET /workshop/reports/invoiced-service-orders`) — para "quantas OS faturámos hoje/esta semana". |
+| `relatorio_rentabilidade_mecanicos` | leitura | Rentabilidade de cada mecânico numa janela (`GET /workshop/reports/service-order-times/profitability`): horas picadas, horas de mão-de-obra faturadas, custo dessas horas, venda faturada sem IVA atribuída ao mecânico e a diferença. |
 | `relatorio_tempos_ordens_servico` | leitura | Horas picadas em Ordens de Serviço vs horas de mão-de-obra faturadas, por mês civil, para toda a oficina (`GET /workshop/reports/service-order-times`). |
 | `relatorio_tempos_ordens_servico_agrupado` | leitura | Horas picadas em Ordens de Serviço e horas de mão-de-obra faturadas, uma linha por mecânico, por departamento ou por viatura (`GET /workshop/reports/service-order-times/grouped`). |
 | `relatorio_viaturas_em_parque` | leitura | Recomendada para "que viaturas estão agora na oficina?". |
@@ -447,16 +471,23 @@ Ordens de serviço, viaturas, marcações de oficina, mecânicos, intervenções
 
 ## rh
 
-Férias e ausências de colaboradores.
+Férias, ausências e horários de trabalho de colaboradores.
 
 | Tool | Tipo | O que faz |
 |---|---|---|
+| `atualizar_horario` | escrita | Altera um horário de RH (`PATCH /hr/schedules/{id}`): o nome, a semana e as atribuições só são substituídos quando enviados; a semana substitui todas as linhas do horário. |
 | `criar_ausencia` | escrita | Regista uma ausência (falta, baixa, ...) de um colaborador num dia (`POST /hr/absences`). |
 | `criar_dia_ferias` | escrita | Marca um dia de férias (inteiro ou meio dia) a um colaborador (`POST /hr/vacations`). |
+| `criar_horario` | escrita | Cria um horário de RH com a semana inteira e, opcionalmente, a quem se aplica (`POST /hr/schedules`). |
 | `eliminar_ausencia` | **eliminação/anulação** | Apaga uma ausência de um colaborador (`DELETE /hr/absences`), indicada pelo colaborador, dia e tipo, ou pelo ID devolvido por `criar_ausencia`. |
 | `eliminar_dia_ferias` | **eliminação/anulação** | Desmarca um dia de férias de um colaborador (`DELETE /hr/vacations`). |
+| `eliminar_horario` | **eliminação/anulação** | Apaga um horário de RH com as suas linhas e atribuições (`DELETE /hr/schedules/{id}`). |
 | `listar_ausencias` | leitura | Lista ausências de colaboradores num intervalo de datas, opcionalmente de um só colaborador (`GET /hr/absences`). |
 | `listar_ferias` | leitura | Lista férias marcadas de colaboradores num intervalo de datas, opcionalmente de um só colaborador (`GET /hr/vacations`). |
+| `listar_horarios` | leitura | Horários de trabalho de RH, por nome, com a semana, os minutos semanais e a quem estão atribuídos (`GET /hr/schedules`). |
+| `listar_horarios_efetivos` | leitura | Horário que vale em cada dia para colaboradores ou departamentos (`GET /hr/schedules/effective`): os intervalos de trabalho e pausas do horário mais específico atribuído, e a origem. |
+| `listar_niveis_horario_colaborador` | leitura | De onde vem o horário de um colaborador (`GET /hr/schedules/levels`): o horário atribuído em cada nível (colaborador, departamento, armazém da ficha, empresa) e qual está em vigor (o primeiro com horário). |
+| `obter_horario` | leitura | Um horário de RH com a semana e as atribuições (`GET /hr/schedules/{id}`). |
 
 ## contabilidade
 
@@ -482,15 +513,84 @@ Anexos e categorias de anexos.
 | `listar_anexos` | leitura | Lista os anexos gerais (ficheiros, imagens, documentos) do Officegest, opcionalmente só os ligados a uma entidade ou artigo (`GET /attachments`). |
 | `listar_categorias_anexo` | leitura | Lista as categorias de anexo configuradas (`GET /attachments/categories`), para classificar anexos em `criar_anexo`/`atualizar_anexo`. |
 
+## dms
+
+Gestão documental: ficheiros PDF, pastas, aprovações, indexação e regras de arquivo.
+
+| Tool | Tipo | O que faz |
+|---|---|---|
+| `associar_ficheiro_dms_documento_compra` | escrita | Liga um ficheiro da gestão documental a um documento de compra que já existe e não está anulado, e arquiva-o (`POST /dms/files/{id}/document-link`; modo "management"). |
+| `associar_ficheiro_dms_pasta` | escrita | Arquiva um ficheiro da gestão documental numa pasta, com a sua classificação (`POST /dms/files/{id}/archive`; modo "archive_only"). |
+| `associar_fornecedor_nif_ficheiro_dms` | escrita | Devolve o fornecedor ativo com um NIF português para o ficheiro e, se não existir, cria-o a partir do registo VIES (`POST /dms/files/{id}/supplier-resolution`). |
+| `atribuir_aprovacao_ficheiro_dms` | escrita | Pede a um colaborador a aprovação ou a tomada de conhecimento de um ficheiro, ou substitui o pedido que ele já tem (`PUT /dms/files/{id}/approvals/{colaborador}`). |
+| `atualizar_campo_tabela_indexacao_dms` | escrita | Muda o rótulo ou a marca de filtro de um campo de indexação (`PATCH /dms/index-tables/{id}/fields/{campo}`). |
+| `atualizar_ficheiro_dms` | escrita | Muda o nome ou a descrição de um ficheiro da gestão documental (`PATCH /dms/files/{id}`). |
+| `atualizar_modelo_leitura_dms` | escrita | Muda o nome ou o estado de um modelo de leitura (`PATCH /dms/templates/{id}`). |
+| `atualizar_ordem_aprovacoes_ficheiro_dms` | escrita | Muda a ordem dos pedidos em aberto de um ficheiro da gestão documental (`PATCH /dms/files/{id}/approvals/order`). |
+| `atualizar_pasta_dms` | escrita | Muda o nome de uma pasta da gestão documental ou move-a (`PATCH /dms/folders/{id}`). |
+| `atualizar_registo_indexacao_ficheiro_dms` | escrita | Indexa um ficheiro: grava os valores na tabela de indexação e arquiva-o (`PUT /dms/files/{id}/index-record`; modo "indexed"). |
+| `atualizar_regra_documento_dms` | escrita | Muda as definições de uma regra de documentos (`PATCH /dms/document-rules/{origem}/{destino}/{fornecedor}`). |
+| `atualizar_tabela_indexacao_dms` | escrita | Muda a descrição ou a pasta por omissão de uma tabela de indexação (`PATCH /dms/index-tables/{id}`). |
+| `atualizar_zona_modelo_leitura_dms` | escrita | Cria ou substitui a zona lida para um campo de indexação num modelo de leitura (`PUT /dms/templates/{id}/zones/{campo}`). |
+| `criar_campo_tabela_indexacao_dms` | escrita | Acrescenta um campo a uma tabela de indexação (`POST /dms/index-tables/{id}/fields`). |
+| `criar_documento_compra_de_ficheiro_dms` | escrita | Cria um documento de compra a partir de um ficheiro da gestão documental e arquiva o ficheiro ligado a ele (`POST /dms/files/{id}/purchase-document`; modo "management"). |
+| `criar_ficheiro_dms` | escrita | Carrega um PDF para a caixa de entrada da gestão documental (`POST /dms/files`). |
+| `criar_ficheiro_dms_por_juncao` | escrita | Junta vários PDFs da caixa de entrada num PDF novo, pela ordem indicada (`POST /dms/files/merge`). |
+| `criar_modelo_leitura_dms` | escrita | Cria um modelo de leitura para uma tabela de indexação (`POST /dms/templates`). |
+| `criar_pasta_dms` | escrita | Cria uma pasta na gestão documental (`POST /dms/folders`). |
+| `criar_regra_documento_dms` | escrita | Cria uma regra de documentos da gestão documental (`POST /dms/document-rules`). |
+| `criar_tabela_indexacao_dms` | escrita | Cria uma tabela de indexação na gestão documental (`POST /dms/index-tables`). |
+| `eliminar_campo_tabela_indexacao_dms` | **eliminação/anulação** | Elimina um campo de uma tabela de indexação, as zonas dos modelos que o leem e a coluna (`DELETE /dms/index-tables/{id}/fields/{campo}`). |
+| `eliminar_ficheiros_dms_lixo` | **eliminação/anulação** | Elimina de vez ficheiros que estão no lixo da gestão documental, com as imagens das páginas (`POST /dms/files/purge`). |
+| `eliminar_modelo_leitura_dms` | **eliminação/anulação** | Elimina um modelo de leitura e as suas zonas (`DELETE /dms/templates/{id}`). |
+| `eliminar_pasta_dms` | **eliminação/anulação** | Elimina uma pasta vazia da gestão documental (`DELETE /dms/folders/{id}`). |
+| `eliminar_regra_documento_dms` | **eliminação/anulação** | Elimina uma regra de documentos (`DELETE /dms/document-rules/{origem}/{destino}/{fornecedor}`). |
+| `eliminar_tabela_indexacao_dms` | **eliminação/anulação** | Elimina uma tabela de indexação e os valores nela guardados (`DELETE /dms/index-tables/{id}`). |
+| `eliminar_zona_modelo_leitura_dms` | **eliminação/anulação** | Retira de um modelo de leitura a zona de um campo (`DELETE /dms/templates/{id}/zones/{campo}`). |
+| `enviar_ficheiros_dms_email` | escrita | Envia ficheiros da gestão documental por email, como anexos, com a configuração de email da empresa (`POST /dms/files/share`). |
+| `enviar_pedidos_aprovacao_ficheiro_dms` | escrita | Envia por email os pedidos de aprovação ou de conhecimento de um ficheiro aos colaboradores (`POST /dms/files/{id}/approvals/notifications`). |
+| `enviar_resposta_aprovacao_ficheiro_dms` | escrita | Responde ao pedido do próprio utilizador num ficheiro da gestão documental: aprova ou rejeita uma aprovação, ou confirma uma tomada de conhecimento (`POST /dms/files/{id}/approvals/answer`). |
+| `enviar_respostas_aprovacao_dms` | escrita | Responde de uma vez a vários pedidos do próprio utilizador (`POST /dms/approvals/answers`), com as regras de `enviar_resposta_aprovacao_ficheiro_dms`; uma falha não trava as outras. |
+| `ler_qr_code_ficheiro_dms` | escrita | Lê o código QR fiscal português de um ficheiro da gestão documental, guarda-o no ficheiro e devolve um rascunho do documento de compra (`POST /dms/files/{id}/qr-code/read`). |
+| `ler_zona_ficheiro_dms` | escrita | Reconhece (OCR) o texto de uma zona de uma página de um ficheiro da gestão documental (`POST /dms/files/{id}/recognitions`): a zona guardada de um campo de um modelo de leitura (`id_modelo` e `id_campo`) ou coordenadas explícitas (`pagina`, `x`, `y`, `largura`, `altura`, em píxeis da imagem da página). |
+| `listar_aprovacoes_ficheiro_dms` | leitura | Pedidos de aprovação e de tomada de conhecimento de um ficheiro da gestão documental, pela ordem de resposta (`GET /dms/files/{id}/approvals`). |
+| `listar_campos_tabela_indexacao_dms` | leitura | Campos de uma tabela de indexação (`GET /dms/index-tables/{id}/fields`). |
+| `listar_candidatos_aprovacao_ficheiro_dms` | leitura | Colaboradores ativos que podem receber um pedido de aprovação ou de conhecimento de um ficheiro, com o pedido atual de cada um (`GET /dms/files/{id}/approval-candidates`). |
+| `listar_documentos_compra_associaveis_dms` | leitura | Documentos de compra não anulados a que se pode ligar um ficheiro, os mais recentes primeiro (`GET /dms/linkable-documents`). |
+| `listar_ficheiros_dms` | leitura | Ficheiros PDF da gestão documental (DMS) de uma pasta, da caixa de entrada ou do lixo (`GET /dms/files`). |
+| `listar_modelos_leitura_dms` | leitura | Modelos de leitura da gestão documental: zonas de uma página que se leem por OCR para preencher uma tabela de indexação (`GET /dms/templates`). |
+| `listar_paginas_ficheiro_dms` | leitura | Páginas de um ficheiro da gestão documental, com o número de cada uma (`GET /dms/files/{id}/pages`). |
+| `listar_pastas_dms` | leitura | Pastas da gestão documental a que o utilizador tem acesso, ordenadas pelo caminho (`GET /dms/folders`). |
+| `listar_pedidos_aprovacao_dms` | leitura | Pedidos de aprovação e de tomada de conhecimento do próprio utilizador, com o ficheiro e o documento de compra ligado (`GET /dms/approvals`). |
+| `listar_registos_tabela_indexacao_dms` | leitura | Ficheiros arquivados numa tabela de indexação, com os valores de indexação (`GET /dms/index-tables/{id}/records`). |
+| `listar_regras_documento_dms` | leitura | Regras que dizem que documento de compra se cria a partir de cada tipo de documento recebido, por fornecedor, e onde se arquiva (`GET /dms/document-rules`). |
+| `listar_tabelas_indexacao_dms` | leitura | Tabelas de indexação da gestão documental, com a pasta por omissão (`GET /dms/index-tables`). |
+| `listar_zonas_modelo_leitura_dms` | leitura | Zonas de um modelo de leitura, com o campo de indexação de cada uma (`GET /dms/templates/{id}/zones`). |
+| `obter_conteudo_ficheiro_dms` | leitura | PDF de um ficheiro da gestão documental (`GET /dms/files/{id}/content`). |
+| `obter_ficheiro_dms` | leitura | Dados de um ficheiro da gestão documental: nome, pasta, modo de arquivo, entidade e documento associados (`GET /dms/files/{id}`). |
+| `obter_miniatura_ficheiro_dms` | leitura | Miniatura PNG (64 px de largura) da primeira página de um ficheiro da gestão documental (`GET /dms/files/{id}/thumbnail`). |
+| `obter_modelo_leitura_dms` | leitura | Um modelo de leitura da gestão documental (`GET /dms/templates/{id}`). |
+| `obter_pagina_ficheiro_dms` | leitura | Imagem PNG de uma página de um ficheiro da gestão documental (`GET /dms/files/{id}/pages/{pagina}`). |
+| `obter_pasta_dms` | leitura | Uma pasta da gestão documental com o caminho completo (`GET /dms/folders/{id}`). |
+| `obter_registo_indexacao_ficheiro_dms` | leitura | Valores de indexação de um ficheiro numa tabela de indexação (`GET /dms/files/{id}/index-record`). |
+| `obter_regra_documento_dms` | leitura | A regra de documentos que se aplica a um documento recebido de um fornecedor (`GET /dms/document-rules/match`): a do fornecedor, senão a de qualquer fornecedor, senão a de origem indefinida. |
+| `obter_tabela_indexacao_dms` | leitura | Uma tabela de indexação da gestão documental (`GET /dms/index-tables/{id}`). |
+| `remover_aprovacao_ficheiro_dms` | **eliminação/anulação** | Retira o pedido em aberto de um colaborador num ficheiro da gestão documental (`DELETE /dms/files/{id}/approvals/{colaborador}`). |
+| `remover_ficheiros_dms_para_lixo` | **eliminação/anulação** | Envia ficheiros da gestão documental para o lixo (`POST /dms/files/trash`); ao fim de 30 dias são eliminados. |
+| `resumo_pedidos_aprovacao_dms` | leitura | Quantos pedidos de aprovação e de conhecimento o próprio utilizador tem por responder (`GET /dms/approvals/summary`). |
+
 ## utils
 
-Dados da empresa, licença, parâmetros de cada módulo, email/SMS, dashboard, permissões e agente externo.
+Dados da empresa, licença, parâmetros de cada módulo, email/SMS, dashboard, permissões, perfil do utilizador e agente externo.
 
 | Tool | Tipo | O que faz |
 |---|---|---|
 | `atualizar_dashboard` | escrita | Define o layout do dashboard inicial de um colaborador (`PATCH /dashboards/{id}`): cada coluna indicada é substituída por inteiro, não acrescentada. |
 | `atualizar_dashboard_empresa` | escrita | Define o dashboard inicial por omissão da empresa, o que herdam todos os colaboradores sem layout próprio (`PATCH /dashboards`): cada coluna indicada é substituída por inteiro. |
+| `atualizar_foto_perfil` | escrita | Carrega ou substitui a foto do próprio utilizador (`POST /profile/photo`). |
 | `atualizar_parametros_modulo` | escrita | Altera parâmetros de configuração de um módulo (`PATCH /{módulo}/parameters`; com `modulo="todos"`, `PATCH /parameters`). |
+| `atualizar_perfil` | escrita | Altera os dados do próprio utilizador (`PATCH /profile`): nome, morada, código postal, localidade, país e telefones fixos. |
+| `eliminar_foto_perfil` | **eliminação/anulação** | Retira a foto do próprio utilizador (`DELETE /profile/photo`). |
 | `enviar_email` | escrita | Envia um email real através do Officegest (`POST /utils/send-email`). |
 | `enviar_sms` | escrita | Envia um SMS real através do Officegest (`POST /utils/send-sms`). |
 | `listar_intents_agente_externo` | leitura | Lista o catálogo oficial de "intents" de agente da Officegest para este tenant — ações descritas em linguagem natural com esquema de parâmetros (`GET /external-agent/intents`). |
@@ -505,6 +605,7 @@ Dados da empresa, licença, parâmetros de cada módulo, email/SMS, dashboard, p
 | `obter_parametros` | leitura | Configuração completa do tenant, de todos os módulos, agrupada por módulo e por tópico (`GET /parameters`) — regras de negócio como margem e IVA por omissão, colunas das linhas de documento e regras de stock; usa-a em vez de assumir valores. |
 | `obter_parametros_empresa` | leitura | Valores por omissão gerais do tenant num dicionário simples (`GET /utils/parameters`): tipos de documento por omissão (encomenda, orçamento, nota de crédito), moeda e país, armazém e caixa/banco por omissão. |
 | `obter_parametros_modulo` | leitura | Parâmetros de configuração de um módulo, agrupados por tema (`GET /{módulo}/parameters`), com os nomes que `atualizar_parametros_modulo` aceita. |
+| `obter_perfil` | leitura | Dados de contacto do utilizador com que o MCP está ligado (`GET /profile`): nome, morada, telefones, emails e se tem foto. |
 | `obter_pos_empresa` | leitura | Dados do POS móvel da empresa: a configuração (`GET /utils/company/pos`), o logótipo do POS (`GET /utils/company/logo-pos`) ou o código QR do POS (`GET /utils/company/qrcode-pos`), as imagens em Base64. |
 | `obter_variaveis_decisao` | leitura | Variáveis de decisão de um contacto pelo número de telefone (`GET /utils/decision-variables`) — dados de negócio como classificação, plafond, dívida, última compra ou próxima marcação — ou, sem telefone, todas as variáveis e o rótulo de cada uma (`GET /utils/decision-variables-bulk`). |
 | `verificar_permissoes_agente` | leitura | Mostra o perfil e os módulos que o utilizador Officegest destas credenciais (OFFICEGEST_USERNAME) pode efetivamente usar. |

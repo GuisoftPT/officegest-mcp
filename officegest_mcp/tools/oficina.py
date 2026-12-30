@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 
@@ -1718,6 +1718,7 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
         id_modelo: int | None = None,
         id_combustivel: int | None = None,
         criada_desde: str | None = None,
+        id_categoria: int | None = None,
     ) -> dict[str, Any]:
         """Pesquisa viaturas registadas na oficina por matrícula (inteira ou
         parte), nº de quadro (VIN), descrição, marca, modelo, combustível,
@@ -1752,10 +1753,12 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             id_combustivel: ID do combustível ("id" de `listar_combustiveis`).
             criada_desde: só viaturas registadas nesta data ou depois,
                 "AAAA-MM-DD" (para sincronizar viaturas novas).
+            id_categoria: ID da categoria (ligeiro, carrinha...; "id" de
+                `listar_categorias_viatura`).
 
         Returns:
             "viaturas": lista de {"plate", "description", "vin", "brand_id",
-            "model_id", "version_id", "fuel_id", "owner_customer_id",
+            "model_id", "version_id", "fuel_id", "category_id", "owner_customer_id",
             "billing_customer_id", "km_counter", "next_inspection_date",
             "is_active"}. "pagina", "por_pagina", "tem_mais".
         """
@@ -1764,6 +1767,8 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             params["plate"] = matricula
         if id_marca is not None:
             params["brand_id"] = id_marca
+        if id_categoria is not None:
+            params["category_id"] = id_categoria
         if id_proprietario is not None:
             params["owner_customer_id"] = id_proprietario
         if id_cliente_faturacao is not None:
@@ -3898,9 +3903,267 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
                 body=exc.body,
             ) from exc
 
+    @mcp.tool()
+    async def listar_categorias_viatura(
+        limit: int | None = None, page: int | None = None
+    ) -> dict[str, Any]:
+        """Categorias de viatura (ligeiro, carrinha, furgão...) (`GET
+        /workshop/vehicles/categories`): os valores de "category_id" das
+        viaturas (`obter_viatura`, `procurar_viaturas`).
+
+        Args:
+            limit: categorias por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
+        Returns:
+            {"categorias": [{"id", "name"}], "tem_mais"}.
+        """
+        params = {k: v for k, v in (("limit", limit), ("page", page)) if v is not None}
+        response = await client.get("/workshop/vehicles/categories", params=params)
+        return {
+            "categorias": response.get("data", []),
+            "tem_mais": response.get("meta", {}).get("has_more"),
+        }
+
+    @mcp.tool()
+    async def listar_campos_obrigatorios_viatura() -> dict[str, Any]:
+        """Campos que o registo de uma viatura exige nesta empresa (`GET
+        /workshop/vehicles/required-fields`): a matrícula mais os ativados na
+        configuração da oficina, com os nomes usados ao registar. Consulta
+        antes de `criar_viatura` para pedir ao utilizador o que falta.
+
+        Returns:
+            {"campos_obrigatorios": ["plate", "brand_id", ...]}.
+        """
+        response = await client.get("/workshop/vehicles/required-fields")
+        data = response.get("data", {}) if isinstance(response, dict) else {}
+        return {"campos_obrigatorios": data.get("required_fields", [])}
+
+    def _corpo_evento_interno(
+        assunto: str | None, inicio: str | None, fim: str | None, bloqueante: bool | None,
+        ids_colaboradores: list[int] | None, dia_inteiro: bool | None, notas: str | None,
+        id_categoria_evento: str | None, extra: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        for valor, nome in ((inicio, "inicio"), (fim, "fim")):
+            if valor is not None:
+                _validar_data_hora_marcacao(valor, nome)
+        dados = {
+            chave: valor for chave, valor in (
+                ("subject", assunto), ("start", inicio), ("end", fim), ("blocking", bloqueante),
+                ("employee_ids", ids_colaboradores), ("all_day", dia_inteiro), ("notes", notas),
+                ("category_id", id_categoria_evento),
+            ) if valor is not None
+        }
+        mesclar_extra(dados, extra)
+        return dados
+
+    @mcp.tool()
+    async def criar_evento_interno_oficina(
+        assunto: str,
+        inicio: str,
+        fim: str,
+        ids_colaboradores: list[int],
+        bloqueante: bool = False,
+        dia_inteiro: bool | None = None,
+        notas: str | None = None,
+        id_categoria_evento: str | None = None,
+        repeticao: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Cria um evento interno na agenda da oficina (reunião, formação,
+        indisponibilidade...) para um ou mais colaboradores (`POST
+        /workshop/internal-events`). Segue as regras das marcações: feriados,
+        férias, ausências, horário e pausas de cada colaborador. Um evento
+        bloqueante impede marcações por cima e é recusado se cobrir uma
+        marcação existente. Aparece em `listar_marcacoes_oficina` uma vez por
+        colaborador, com "type" "internal". Altera-se com
+        `atualizar_evento_interno_oficina` e apaga-se com
+        `eliminar_evento_interno_oficina`.
+
+        Args:
+            assunto: título do evento.
+            inicio: "AAAA-MM-DD HH:MM".
+            fim: "AAAA-MM-DD HH:MM".
+            ids_colaboradores: colaboradores abrangidos ("id" de
+                `listar_mecanicos`).
+            bloqueante: `True` impede marcações nesse período.
+            dia_inteiro: `True` para evento de dia inteiro.
+            notas: observações.
+            id_categoria_evento: código da categoria de evento de marcação.
+            repeticao: repete o evento: {"frequency": "daily" | "weekly" |
+                "monthly", e exatamente um de "until" ("AAAA-MM-DD",
+                inclusive) ou "count" (ocorrências, a primeira incluída)}. Se
+                uma ocorrência for recusada, nenhuma é criada.
+
+        Returns:
+            O evento criado: {"id", "subject", "start", "end", "all_day",
+            "blocking", "notes", "employee_ids", "recurrence", ...}.
+
+        Erros:
+            409 se um colaborador não puder (feriado, férias, fora de horas,
+            marcação por baixo de um bloqueante). 422 se faltar um campo ou um
+            colaborador não existir.
+        """
+        if not ids_colaboradores:
+            raise ValueError("Indica pelo menos um colaborador em 'ids_colaboradores'.")
+        dados = _corpo_evento_interno(
+            assunto, inicio, fim, bloqueante, ids_colaboradores, dia_inteiro, notas,
+            id_categoria_evento, None,
+        )
+        if repeticao:
+            dados["recurrence"] = repeticao
+        response = await client.post("/workshop/internal-events", json=dados)
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    @mcp.tool()
+    async def atualizar_evento_interno_oficina(
+        id_evento: int,
+        assunto: str | None = None,
+        inicio: str | None = None,
+        fim: str | None = None,
+        ids_colaboradores: list[int] | None = None,
+        bloqueante: bool | None = None,
+        dia_inteiro: bool | None = None,
+        notas: str | None = None,
+        id_categoria_evento: str | None = None,
+        alcance: Literal["this", "following", "all"] | None = None,
+    ) -> dict[str, Any]:
+        """Altera um evento interno da agenda da oficina para todos os seus
+        colaboradores (`PATCH /workshop/internal-events/{id}`); só muda o que
+        enviares e cada campo é verificado com os gravados, com as mesmas
+        regras de `criar_evento_interno_oficina`.
+
+        Args:
+            id_evento: ID do evento ("id" devolvido ao criar).
+            assunto: novo título.
+            inicio: novo início, "AAAA-MM-DD HH:MM".
+            fim: novo fim, "AAAA-MM-DD HH:MM".
+            ids_colaboradores: substitui os colaboradores.
+            bloqueante: novo valor de bloqueante.
+            dia_inteiro: novo valor de dia inteiro.
+            notas: novas observações.
+            id_categoria_evento: nova categoria ("" limpa).
+            alcance: num evento repetido, "this" (omissão, só esta
+                ocorrência), "following" (esta e as seguintes) ou "all".
+
+        Returns:
+            O evento atualizado.
+
+        Erros:
+            404 se o evento não existir; 409/422 como ao criar. ValueError se
+            não houver nada para alterar.
+        """
+        dados = _corpo_evento_interno(
+            assunto, inicio, fim, bloqueante, ids_colaboradores, dia_inteiro, notas,
+            id_categoria_evento, None,
+        )
+        if not dados:
+            raise ValueError("Indica pelo menos um campo a alterar.")
+        if alcance is not None:
+            dados["scope"] = alcance
+        response = await client.patch(f"/workshop/internal-events/{id_evento}", json=dados)
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    async def eliminar_evento_interno_oficina(
+        id_evento: int,
+        alcance: Literal["this", "following", "all"] | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Apaga um evento interno da agenda da oficina para todos os seus
+        colaboradores (`DELETE /workshop/internal-events/{id}`). Se uma
+        ocorrência não se puder apagar, nenhuma é apagada.
+
+        Por omissão (`confirm=False`) só simula; passa `confirm=True` para
+        apagar.
+
+        Args:
+            id_evento: ID do evento.
+            alcance: num evento repetido, "this" (só esta ocorrência),
+                "following" (esta e as seguintes) ou "all".
+            confirm: `False` (omissão) só simula; `True` apaga a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido". Com `confirm=True`:
+            {"eliminado": true}.
+
+        Erros:
+            404 se o evento não existir.
+        """
+        return await executar_eliminacao(
+            client,
+            acao="eliminar_evento_interno_oficina",
+            endpoint=f"/workshop/internal-events/{id_evento}",
+            descricao=f"apagar o evento interno {id_evento} da agenda da oficina",
+            confirm=confirm,
+            corpo={"scope": alcance} if alcance else None,
+        )
+
+    @mcp.tool()
+    async def converter_marcacao_crm_oficina(
+        id_marcacao: int,
+        assunto: str,
+        inicio: str,
+        fim: str,
+        matricula: str | None = None,
+        id_mecanico: int | None = None,
+        id_cliente: int | None = None,
+        extra: dict[str, Any] | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Transforma uma marcação da agenda CRM numa marcação de oficina, na
+        mesma marcação (`POST /workshop/appointments/{id}/convert-from-crm`):
+        o número, faltas, reagendamentos e relatório CRM mantêm-se e não se
+        cria outra marcação. Valida as regras da agenda da oficina, pode abrir
+        a Ordem de Serviço conforme as definições da agenda e envia as
+        notificações pedidas, como ao criar. Os campos omitidos mantêm o valor
+        guardado.
+
+        Não se desfaz pela API, por isso por omissão (`confirm=False`) só
+        simula; mostra a simulação ao utilizador e repete com `confirm=True`.
+
+        Args:
+            id_marcacao: ID da marcação CRM (ver `listar_marcacoes`).
+            assunto: título.
+            inicio: "AAAA-MM-DD HH:MM".
+            fim: "AAAA-MM-DD HH:MM".
+            matricula: matrícula de uma viatura registada.
+            id_mecanico: mecânico ("id" de `listar_mecanicos`).
+            id_cliente: cliente ("id" de `procurar_clientes`).
+            extra: outros campos de `criar_marcacao_oficina` com os nomes da
+                API (ex. "interventions", "reception_date", "delivery_date",
+                "observations", "notify_send_email", "notify_send_sms").
+            confirm: `False` (omissão) só simula; `True` converte a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido". Com `confirm=True`: a
+            marcação de oficina resultante.
+
+        Erros:
+            404 se a marcação não existir; 422 se não for uma marcação CRM ou
+            não cumprir as regras da agenda (ex. "plan" não é aceite).
+        """
+        _validar_data_hora_marcacao(inicio, "inicio")
+        _validar_data_hora_marcacao(fim, "fim")
+        dados: dict[str, Any] = {"subject": assunto, "start": inicio, "end": fim}
+        if matricula is not None:
+            dados["vehicle_plate"] = matricula
+        if id_mecanico is not None:
+            dados["employee_id"] = id_mecanico
+        if id_cliente is not None:
+            dados["customer_id"] = id_cliente
+        mesclar_extra(dados, extra)
+        endpoint = f"/workshop/appointments/{id_marcacao}/convert-from-crm"
+        if not confirm:
+            return simular_escrita(
+                f"converter a marcação CRM {id_marcacao} em marcação de oficina",
+                "POST", endpoint, dados,
+            )
+        response = await client.post(endpoint, json=dados)
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
     registar_tools_eliminacao(
         mcp,
         client,
+        eliminar_evento_interno_oficina,
         eliminar_marcacao_oficina,
         eliminar_nota_ordem_servico,
         eliminar_linha_extra_ordem_servico,

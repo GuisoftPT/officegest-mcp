@@ -5,7 +5,7 @@ IA — Claude e outros compatíveis com MCP — ao ERP Officegest através da
 API v2, para consultar e gerir clientes, faturação, stock, oficina, CRM e o
 resto do ERP em linguagem natural.
 
-471 tools, verificadas contra a API real. Para quem só vai usar:
+564 tools, verificadas contra a API real. Para quem só vai usar:
 [manual de utilização](docs/manual-cliente.md).
 
 ---
@@ -45,16 +45,21 @@ certas e responde com os dados do ERP. Exemplos:
 
 | Grupo | Tools | O que inclui |
 |---|---|---|
-| clientes | 16 | Pesquisa, ficha, moradas, saldo, dívidas, preços, histórico, campos extra |
-| vendas | 43 | Documentos de venda, recibos, rascunhos, anulações, relatórios de vendas, margem, objetivos e artigos vendidos por período |
-| oficina | 101 | Ordens de serviço, viaturas (identificar pela matrícula, registar, alterar), marcações (também em lote e com proposta de horário), mecânicos, intervenções, sinistros, relatórios |
-| stock | 68 | Artigos (pesquisa parcial, campos extra), famílias, marcas, unidades, stock por armazém, preços, movimentos de stock |
-| entidades | 44 | Fornecedores, colaboradores, prospects, comerciais, contactos |
-| crm | 18 | Marcações, categorias, tipos de tarefa, oportunidades |
-| compras | 13 | Documentos de compra, linhas de encomenda entregues, relatórios do que devemos, leitura de faturas de fornecedor por OCR |
-| utils | 22 | Dados da empresa, parâmetros, email/SMS, dashboard, permissões |
-| tabelas | 9 | Países, IVA, condições de pagamento, séries, motivos, estados |
-| rh, contabilidade, anexos, drive360 | 17 | Férias e ausências (consultar, registar, apagar), centros de custo, anexos, Drive360 |
+| clientes | 23 | Pesquisa, ficha, moradas, contactos, saldo, dívidas, preços, histórico, campos extra |
+| vendas | 54 | Documentos de venda, recibos, rascunhos, anulações, relatórios de vendas, margem, objetivos e artigos vendidos por período |
+| oficina | 125 | Ordens de serviço, viaturas (identificar pela matrícula, registar, alterar), marcações (também em lote e com proposta de horário), eventos internos, mecânicos, intervenções, sinistros, relatórios |
+| stock | 86 | Artigos (pesquisa parcial, campos extra), códigos de barras, fornecedores do artigo, famílias, marcas, unidades, stock por armazém, preços, movimentos de stock |
+| dms | 59 | Gestão documental: ficheiros PDF, pastas, aprovações, indexação e regras de arquivo |
+| entidades | 47 | Fornecedores, colaboradores, prospects, comerciais, contactos |
+| crm | 25 | Marcações, categorias, tipos de tarefa, oportunidades |
+| compras | 24 | Documentos de compra, anulações, linhas de encomenda entregues, relatórios do que devemos, leitura de faturas de fornecedor por OCR |
+| utils | 24 | Dados da empresa, parâmetros, email/SMS, dashboard, permissões, perfil do utilizador |
+| rh | 13 | Férias, ausências e horários de trabalho |
+| tabelas | 11 | Países, IVA, condições de pagamento, séries, motivos, estados |
+| tickets | 10 | Tickets de suporte: listar, ler, criar, responder, notas, reencaminhar |
+| contabilidade, anexos, drive360 | 11 | Centros de custo, anexos, Drive360 |
+| ecoauto, ecovalor, wmso, franchise, hotelaria, rwm, social | 50 | Módulos específicos, para as empresas que os têm ativos |
+| gestão de grupos | 2 | Ver e ativar grupos de tools |
 
 Lista completa, tool a tool: **[docs/TOOLS.md](docs/TOOLS.md)**.
 
@@ -106,7 +111,7 @@ dentro de `mcpServers` (exemplo completo em
 ```json
 "officegest": {
   "command": "uvx",
-  "args": ["--from", "git+https://github.com/GuisoftPT/officegest-mcp@v1.2.12", "officegest-mcp"],
+  "args": ["--from", "git+https://github.com/GuisoftPT/officegest-mcp@v1.2.13", "officegest-mcp"],
   "env": {
     "OFFICEGEST_BASE_URL": "https://a-sua-empresa.officegest.com/api/v2",
     "OFFICEGEST_USERNAME": "",
@@ -126,7 +131,7 @@ a abrir o Claude Desktop.
 claude mcp add officegest \
   -e OFFICEGEST_BASE_URL=https://a-sua-empresa.officegest.com/api/v2 \
   -e OFFICEGEST_USERNAME=... -e OFFICEGEST_PASSWORD=... \
-  -- uvx --from git+https://github.com/GuisoftPT/officegest-mcp@v1.2.12 officegest-mcp
+  -- uvx --from git+https://github.com/GuisoftPT/officegest-mcp@v1.2.13 officegest-mcp
 ```
 
 ### Verificar

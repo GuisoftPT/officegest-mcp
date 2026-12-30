@@ -1,5 +1,5 @@
-"""Tools MCP para Recursos Humanos (`hr/absences`, `hr/vacations`): ausências
-e férias dos colaboradores.
+"""Tools MCP para Recursos Humanos (`hr/absences`, `hr/vacations`,
+`hr/schedules`): ausências, férias e horários dos colaboradores.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from ..client import OfficegestClient
 from ..errors import OfficegestNotFoundError
 from ._shared import (
     executar_eliminacao,
+    obter_ou_404,
     registar_tools_eliminacao,
     simular_escrita,
     validar_data_iso,
@@ -272,7 +273,249 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             corpo={"date": data, "employee_id": id_colaborador, "type_id": id_tipo},
         )
 
-    registar_tools_eliminacao(mcp, client, eliminar_dia_ferias, eliminar_ausencia)
+    _DIAS_HORARIO = (
+        'lista com os 7 dias da semana, cada um {"weekday" (0 domingo a 6 sábado), '
+        '"intervals": [{"start_time": "HH:MM", "end_time": "HH:MM"}] (vazia = fechado), '
+        '"breaks" (opcional)}'
+    )
+
+    def _corpo_horario(
+        nome: str | None, dias: list[dict[str, Any]] | None,
+        atribuicoes: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        corpo: dict[str, Any] = {}
+        if nome is not None:
+            corpo["name"] = nome
+        if dias is not None:
+            semana = sorted(
+                str(d.get("weekday")) for d in dias
+                if isinstance(d, dict) and d.get("weekday") is not None
+            )
+            if semana != [str(n) for n in range(7)]:
+                raise ValueError(f"'dias' tem de ser a semana inteira: {_DIAS_HORARIO}.")
+            corpo["days"] = dias
+        if atribuicoes is not None:
+            aceites = {"company", "warehouses_ids", "departments_ids", "employees_ids"}
+            desconhecidas = sorted(set(atribuicoes) - aceites)
+            if desconhecidas:
+                raise ValueError(f"'atribuicoes' só aceita {sorted(aceites)}; recebi {desconhecidas}.")
+            corpo["assignments"] = atribuicoes
+        return corpo
+
+    @mcp.tool()
+    async def listar_horarios() -> dict[str, Any]:
+        """Horários de trabalho de RH, por nome, com a semana, os minutos
+        semanais e a quem estão atribuídos (`GET /hr/schedules`). Para o
+        horário que vale num dia para um colaborador, usa
+        `listar_horarios_efetivos`.
+
+        Returns:
+            {"horarios": [{"id", "name", "weekly_minutes", "days" ([{"weekday"
+            (0 domingo a 6 sábado), "intervals", "breaks"}]), "assignments"
+            ({"company", "warehouses", "departments", "employees"})}]}.
+        """
+        response = await client.get("/hr/schedules")
+        return {"horarios": response.get("data", [])}
+
+    @mcp.tool()
+    async def obter_horario(id_horario: int) -> dict[str, Any]:
+        """Um horário de RH com a semana e as atribuições (`GET
+        /hr/schedules/{id}`).
+
+        Args:
+            id_horario: "id" de `listar_horarios`.
+
+        Returns:
+            {"id", "name", "weekly_minutes", "days", "assignments"}.
+
+        Erros:
+            404 se não existir.
+        """
+        return await obter_ou_404(
+            client, f"/hr/schedules/{id_horario}", f"Não existe o horário {id_horario}."
+        )
+
+    @mcp.tool()
+    async def listar_horarios_efetivos(
+        data_inicio: str,
+        data_fim: str,
+        ids_colaboradores: list[int] | None = None,
+        ids_departamentos: list[int] | None = None,
+    ) -> dict[str, Any]:
+        """Horário que vale em cada dia para colaboradores ou departamentos
+        (`GET /hr/schedules/effective`): os intervalos de trabalho e pausas do
+        horário mais específico atribuído, e a origem. Um colaborador procura
+        colaborador, departamento, armazém da ficha e empresa; um departamento,
+        departamento e empresa. Um dia sem intervalos está fechado. Sem
+        horários (ou sem o módulo de RH) a origem é "agenda_parameters" e vale
+        o horário da agenda. Para "a que horas trabalha o mecânico X na
+        próxima semana?".
+
+        Args:
+            data_inicio: primeiro dia, "AAAA-MM-DD".
+            data_fim: último dia, "AAAA-MM-DD" (não antes do início).
+            ids_colaboradores: colaboradores ("id" de `listar_mecanicos` ou
+                `procurar_colaboradores`).
+            ids_departamentos: departamentos (para marcações sem colaborador).
+
+        Returns:
+            {"colaboradores": [{"employee_id", "days": [{"date", "source",
+            "intervals", "breaks"}]}], "departamentos": [...] (mesma forma, com
+            "department_id")}.
+
+        Erros:
+            422 se `data_fim` for antes de `data_inicio`.
+        """
+        validar_data_iso(data_inicio, "data_inicio")
+        validar_data_iso(data_fim, "data_fim")
+        params: dict[str, Any] = {"start_date": data_inicio, "end_date": data_fim}
+        if ids_colaboradores:
+            params["employees_ids[]"] = ids_colaboradores
+        if ids_departamentos:
+            params["departments_ids[]"] = ids_departamentos
+        response = await client.get("/hr/schedules/effective", params=params)
+        data = response.get("data", {}) if isinstance(response, dict) else {}
+        return {
+            "colaboradores": data.get("employees", []),
+            "departamentos": data.get("departments", []),
+        }
+
+    @mcp.tool()
+    async def listar_niveis_horario_colaborador(id_colaborador: int) -> dict[str, Any]:
+        """De onde vem o horário de um colaborador (`GET /hr/schedules/levels`):
+        o horário atribuído em cada nível (colaborador, departamento, armazém
+        da ficha, empresa) e qual está em vigor (o primeiro com horário).
+
+        Args:
+            id_colaborador: ID do colaborador.
+
+        Returns:
+            {"employee_id", "source" (nível em vigor, ou "agenda_parameters"),
+            "levels": [{"level", "entity", "schedule", "is_effective"}]}.
+        """
+        response = await client.get("/hr/schedules/levels", params={"employee_id": id_colaborador})
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    @mcp.tool()
+    async def criar_horario(
+        nome: str,
+        dias: list[dict[str, Any]],
+        atribuicoes: dict[str, Any] | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Cria um horário de RH com a semana inteira e, opcionalmente, a quem
+        se aplica (`POST /hr/schedules`). Um colaborador, departamento ou
+        armazém atribuído a outro horário passa para este (vem em "replaced"),
+        o que muda as horas em que a agenda aceita marcações. Por isso, com
+        `atribuicoes` e sem `confirm=True`, só simula. Sem atribuições cria
+        logo (não afeta ninguém).
+
+        Args:
+            nome: nome do horário (até 100 caracteres).
+            dias: lista com os 7 dias da semana, cada um {"weekday" (0 domingo
+                a 6 sábado), "intervals": [{"start_time": "HH:MM",
+                "end_time": "HH:MM"}] (vazia = fechado), "breaks" (opcional:
+                [{"name", "type" "fixed" ou "floating", "start_time",
+                "end_time", "duration_minutes" (nas flutuantes),
+                "is_blocking"}])}.
+            atribuicoes: {"company": true/false, "warehouses_ids": [...],
+                "departments_ids": [...], "employees_ids": [...]}.
+            confirm: só conta com `atribuicoes`; `False` (omissão) simula.
+
+        Returns:
+            O horário criado ({"id", "name", "weekly_minutes", "days",
+            "assignments", "replaced"}), ou a simulação.
+
+        Erros:
+            422 com o código do problema por intervalo (ex. "overlapping",
+            "end_before_start") ou "invalid_weekdays". ValueError se faltar um
+            dia da semana.
+        """
+        corpo = _corpo_horario(nome, dias, atribuicoes)
+        if atribuicoes and not confirm:
+            return simular_escrita(
+                f"criar o horário '{nome}' e atribuí-lo (quem tiver outro horário passa a este)",
+                "POST", "/hr/schedules", corpo,
+            )
+        response = await client.post("/hr/schedules", json=corpo)
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    @mcp.tool()
+    async def atualizar_horario(
+        id_horario: int,
+        nome: str | None = None,
+        dias: list[dict[str, Any]] | None = None,
+        atribuicoes: dict[str, Any] | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Altera um horário de RH (`PATCH /hr/schedules/{id}`): o nome, a
+        semana e as atribuições só são substituídos quando enviados; a semana
+        substitui todas as linhas do horário. Mudar a semana ou as atribuições
+        muda as horas em que a agenda aceita marcações, por isso nesses casos,
+        sem `confirm=True`, só simula (mostra o horário atual). Mudar só o
+        nome grava logo.
+
+        Args:
+            id_horario: "id" de `listar_horarios`.
+            nome: novo nome.
+            dias: a semana inteira nova (mesmo formato de `criar_horario`).
+            atribuicoes: substitui as atribuições (mesmo formato de
+                `criar_horario`).
+            confirm: só conta com `dias` ou `atribuicoes`; `False` (omissão)
+                simula.
+
+        Returns:
+            O horário atualizado (com "replaced"), ou a simulação.
+
+        Erros:
+            404 se não existir; 422 como em `criar_horario`. ValueError se não
+            houver nada para alterar.
+        """
+        corpo = _corpo_horario(nome, dias, atribuicoes)
+        if not corpo:
+            raise ValueError("Indica pelo menos um de 'nome', 'dias' ou 'atribuicoes'.")
+        endpoint = f"/hr/schedules/{id_horario}"
+        if (dias is not None or atribuicoes is not None) and not confirm:
+            atual = await obter_ou_404(client, endpoint, f"Não existe o horário {id_horario}.")
+            return simular_escrita(
+                f"alterar o horário {id_horario}", "PATCH", endpoint, corpo, horario_atual=atual,
+            )
+        response = await client.patch(endpoint, json=corpo)
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    async def eliminar_horario(id_horario: int, confirm: bool = False) -> dict[str, Any]:
+        """Apaga um horário de RH com as suas linhas e atribuições (`DELETE
+        /hr/schedules/{id}`). Um horário usado pela Assiduidade não se apaga.
+
+        Por omissão (`confirm=False`) só simula e mostra o impacto: os
+        colaboradores ativos que o têm em vigor e o horário que cada um passa a
+        ter, e quantas atribuições e turnos da Assiduidade o usam. Passa
+        `confirm=True` para apagar.
+
+        Args:
+            id_horario: "id" de `listar_horarios`.
+            confirm: `False` (omissão) só simula; `True` apaga a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido", "registo_atual"
+            ({"affected_employees", "attendance_assignments",
+            "attendance_shifts"}). Com `confirm=True`: {"eliminado": true}.
+
+        Erros:
+            404 se não existir; 409 se a Assiduidade o usar.
+        """
+        endpoint = f"/hr/schedules/{id_horario}"
+        impacto = None
+        if not confirm:
+            impacto = await obter_ou_404(
+                client, f"{endpoint}/deletion-impact", f"Não existe o horário {id_horario}."
+            )
+        return await executar_eliminacao(
+            client, acao="eliminar_horario", endpoint=endpoint,
+            descricao=f"apagar o horário {id_horario}", confirm=confirm, registo_atual=impacto,
+        )
+
+    registar_tools_eliminacao(mcp, client, eliminar_dia_ferias, eliminar_ausencia, eliminar_horario)
 
     @mcp.tool()
     async def listar_ausencias(

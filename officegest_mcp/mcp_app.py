@@ -81,7 +81,8 @@ ANOTACOES_POR_VERBO: dict[str, ToolAnnotations] = {
     ),
     **dict.fromkeys(["criar", "adicionar", "clonar", "agendar", "gerar"], _CRIACAO),
     **dict.fromkeys(
-        ["atualizar", "validar", "atribuir", "concluir", "reabrir", "associar"], _ALTERACAO
+        ["atualizar", "validar", "atribuir", "concluir", "reabrir", "associar", "converter"],
+        _ALTERACAO,
     ),
     **dict.fromkeys(["eliminar", "apagar", "remover", "anular"], _ELIMINACAO),
     "enviar": _ENVIO,
@@ -110,6 +111,8 @@ ANOTACOES_POR_TOOL: dict[str, ToolAnnotations] = {
     "gerar_codigo_barras_artigo": _ALTERACAO,
     "criar_campanha_preco": _ALTERACAO,
     "listar_documentos_guia_wmso": _ALTERACAO,
+    "ler_qr_code_ficheiro_dms": _ALTERACAO,
+    "ler_zona_ficheiro_dms": _CRIACAO_SERVICO_EXTERNO,
 }
 
 # Parâmetros de texto que as tools metem no caminho da API (ex.
@@ -131,6 +134,7 @@ PARAMETROS_DE_CAMINHO = frozenset(
         "id_tipo",
         "codigo",
         "ocr_id",
+        "id_correspondencia",
     }
 )
 _PROIBIDOS_SEGMENTO = re.compile(r"[/\\?#%\x00-\x1f\x7f]")

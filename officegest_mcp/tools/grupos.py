@@ -17,7 +17,7 @@ from ..toolsets import CONTEUDO, DESCRICOES, GRUPOS
 NomeGrupo = Literal[
     "clientes", "entidades", "stock", "compras", "vendas", "crm", "oficina", "rh",
     "contabilidade", "anexos", "utils", "drive360", "tabelas", "ecoauto", "ecovalor",
-    "tickets", "wmso", "franchise", "hotelaria", "rwm", "social",
+    "tickets", "wmso", "franchise", "hotelaria", "rwm", "social", "dms",
 ]
 
 

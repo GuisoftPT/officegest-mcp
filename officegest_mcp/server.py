@@ -19,6 +19,7 @@ from .tools import compras as compras_tools
 from .tools import contabilidade as contabilidade_tools
 from .tools import contactos as contactos_tools
 from .tools import crm as crm_tools
+from .tools import dms as dms_tools
 from .tools import drive360 as drive360_tools
 from .tools import ecoauto as ecoauto_tools
 from .tools import ecovalor as ecovalor_tools
@@ -87,6 +88,7 @@ _GATED_TOOL_MODULES = {
     "relatorios_oficina": relatorios_oficina_tools,
     "relatorios_vendas": relatorios_vendas_tools,
     "drive360": drive360_tools,
+    "dms": dms_tools,
 }
 
 

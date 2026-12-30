@@ -351,6 +351,204 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "tem_mais": meta.get("has_more"),
         }
 
+    def _pagina(response: Any, chave: str) -> dict[str, Any]:
+        meta = response.get("meta", {}) if isinstance(response, dict) else {}
+        return {
+            chave: response.get("data", []) if isinstance(response, dict) else [],
+            "pagina": meta.get("current_page"),
+            "por_pagina": meta.get("per_page"),
+            "tem_mais": meta.get("has_more"),
+        }
+
+    def _datas(data_inicio: str | None, data_fim: str | None) -> None:
+        for valor, nome in ((data_inicio, "data_inicio"), (data_fim, "data_fim")):
+            if valor is not None:
+                validar_data_iso(valor, nome)
+
+    @mcp.tool()
+    async def relatorio_intervencoes_oficina(
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        ids_intervencoes: list[int] | None = None,
+        ids_departamentos: list[int] | None = None,
+        incluir_sem_intervencao: bool | None = None,
+        ordenar_por: Literal["name", "orders_count", "time_spent", "cost", "invoiced_sale", "margin"]
+        | None = None,
+        descendente: bool | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
+        """Ordens de serviço agregadas por tipo de intervenção numa janela de
+        datas da OS (`GET /workshop/reports/interventions`): número de OS,
+        horas previstas, picadas e faturadas, custo, venda faturada sem IVA e
+        margem. Para "que intervenções fazemos mais?" ou "quais dão mais
+        margem?". As OS em rascunho (RAS) e anuladas ficam de fora. A
+        mão-de-obra faturada de cada OS reparte-se pelas suas intervenções
+        pelas horas faturáveis, e o custo é o das horas picadas; só as OS com
+        horas picadas recebem mão-de-obra faturada.
+
+        Args:
+            data_inicio: primeiro dia, "AAAA-MM-DD"; omissão: dia 1 do mês
+                corrente.
+            data_fim: último dia, "AAAA-MM-DD"; omissão: fim do mês corrente.
+                A janela tem no máximo 24 meses civis.
+            ids_intervencoes: só estas intervenções ("id" de
+                `listar_intervencoes`).
+            ids_departamentos: só estes departamentos.
+            incluir_sem_intervencao: `True` acrescenta a linha com
+                "intervention" null (horas e artigos sem intervenção).
+            ordenar_por: "orders_count" (omissão), "name", "time_spent",
+                "cost", "invoiced_sale" ou "margin".
+            descendente: `False` ordena do menor para o maior (omissão: do
+                maior).
+            limit: linhas por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
+        Returns:
+            {"intervencoes": [{"intervention" ({"id", "name"} ou null),
+            "orders_count", "time_planned", "time_spent", "time_invoiced"
+            (horas), "cost", "invoiced_sale", "margin"}], "pagina",
+            "por_pagina", "tem_mais"}.
+
+        Erros:
+            422 se a janela passar de 24 meses ou `data_inicio` for depois de
+            `data_fim`.
+        """
+        _datas(data_inicio, data_fim)
+        params = _sem_nulos(
+            start_date=data_inicio,
+            end_date=data_fim,
+            include_unassigned=None if incluir_sem_intervencao is None
+            else ("true" if incluir_sem_intervencao else "false"),
+            order=ordenar_por,
+            sorder=None if descendente is None else ("desc" if descendente else "asc"),
+            limit=limit,
+            page=page,
+        )
+        if ids_intervencoes:
+            params["intervention_id[]"] = ids_intervencoes
+        if ids_departamentos:
+            params["department_id[]"] = ids_departamentos
+        response = await client.get("/workshop/reports/interventions", params=params)
+        return _pagina(response, "intervencoes")
+
+    @mcp.tool()
+    async def relatorio_faturado_por_marca(
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        ids_marcas: list[int] | None = None,
+        ordenar_por: Literal["invoiced_total", "documents_count", "brand"] | None = None,
+        descendente: bool | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
+        """Total faturado e número de documentos por marca de viatura numa
+        janela de datas do documento (`GET /workshop/reports/invoiced-by-brand`),
+        os mesmos números do relatório "Marcas mais intervencionadas" da
+        aplicação. Contam os documentos não anulados que mexem na conta
+        corrente e têm viatura com marca (faturas, faturas-recibo,
+        simplificadas e notas de crédito). O total é com IVA e as notas de
+        crédito somam como positivas, como na aplicação. Respeita as séries a
+        que o utilizador tem acesso. Para as marcas atendidas no mês (por OS),
+        usa `relatorio_marcas_atendidas_mes`.
+
+        Args:
+            data_inicio: primeiro dia, "AAAA-MM-DD"; omissão: dia 1 do mês
+                corrente.
+            data_fim: último dia, "AAAA-MM-DD"; omissão: fim do mês corrente.
+            ids_marcas: só estas marcas ("id" de `listar_marcas_viatura`).
+            ordenar_por: "invoiced_total" (omissão), "documents_count" ou
+                "brand".
+            descendente: sentido da ordenação (omissão: do maior para os
+                totais, alfabética para a marca).
+            limit: linhas por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
+        Returns:
+            {"marcas": [{"brand" ({"id", "name"}), "documents_count"
+            (linhas de documento, não OS), "invoiced_total"}], "pagina",
+            "por_pagina", "tem_mais"}.
+        """
+        _datas(data_inicio, data_fim)
+        params = _sem_nulos(
+            start_date=data_inicio,
+            end_date=data_fim,
+            order=ordenar_por,
+            sorder=None if descendente is None else ("desc" if descendente else "asc"),
+            limit=limit,
+            page=page,
+        )
+        if ids_marcas:
+            params["brand_id[]"] = ids_marcas
+        response = await client.get("/workshop/reports/invoiced-by-brand", params=params)
+        return _pagina(response, "marcas")
+
+    @mcp.tool()
+    async def relatorio_rentabilidade_mecanicos(
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        ids_colaboradores: list[int] | None = None,
+        ids_departamentos: list[int] | None = None,
+        por_mes: bool | None = None,
+        ordenar_por: Literal["name", "difference", "cost", "invoiced_sale", "time_spent"] | None = None,
+        descendente: bool | None = None,
+        limit: int | None = None,
+        page: int | None = None,
+    ) -> dict[str, Any]:
+        """Rentabilidade de cada mecânico numa janela (`GET
+        /workshop/reports/service-order-times/profitability`): horas picadas,
+        horas de mão-de-obra faturadas, custo dessas horas, venda faturada
+        sem IVA atribuída ao mecânico e a diferença. Para "que mecânico dá
+        mais lucro?" ou "quem custa mais do que fatura?". Os números são os do
+        separador Colaboradores do relatório de tempos da aplicação, somados
+        por mecânico. Para só as horas, usa
+        `relatorio_tempos_ordens_servico_agrupado`.
+
+        Args:
+            data_inicio: primeiro dia (dia da picagem), "AAAA-MM-DD"; omissão:
+                dia 1 do mês corrente.
+            data_fim: último dia, "AAAA-MM-DD"; omissão: fim do mês corrente.
+                A janela tem no máximo 24 meses civis.
+            ids_colaboradores: só estes mecânicos ("id" de
+                `listar_mecanicos`); a venda de cada OS continua repartida por
+                todos os mecânicos dela.
+            ids_departamentos: só horas de colaboradores destes departamentos.
+            por_mes: `True` repete cada mecânico por mês ("month" "AAAA-MM").
+            ordenar_por: "name" (omissão), "difference", "cost",
+                "invoiced_sale" ou "time_spent".
+            descendente: `True` ordena do maior para o menor.
+            limit: linhas por página (omissão 50, máximo 250).
+            page: número da página, a partir de 1.
+
+        Returns:
+            {"mecanicos": [{"group" ({"id" (código, em texto), "name"}),
+            "month" (null sem `por_mes`), "time_spent", "time_invoiced",
+            "cost", "invoiced_sale", "difference"}], "pagina", "por_pagina",
+            "tem_mais"}.
+
+        Erros:
+            422 se a janela passar de 24 meses ou `data_inicio` for depois de
+            `data_fim`.
+        """
+        _datas(data_inicio, data_fim)
+        params = _sem_nulos(
+            start_date=data_inicio,
+            end_date=data_fim,
+            split_by_month=None if por_mes is None else ("true" if por_mes else "false"),
+            order=ordenar_por,
+            sorder=None if descendente is None else ("desc" if descendente else "asc"),
+            limit=limit,
+            page=page,
+        )
+        if ids_colaboradores:
+            params["employee_id[]"] = ids_colaboradores
+        if ids_departamentos:
+            params["department_id[]"] = ids_departamentos
+        response = await client.get(
+            "/workshop/reports/service-order-times/profitability", params=params
+        )
+        return _pagina(response, "mecanicos")
+
     @mcp.tool()
     async def relatorio_objetivos_mao_obra_por_colaborador(
         data_inicio: str | None = None,

@@ -1,9 +1,11 @@
 """Tools MCP de utilitários (`utils`): dados da empresa, licença, email e
-SMS, dashboard, notícias, POS e variáveis de decisão.
+SMS, dashboard, notícias, POS, variáveis de decisão e perfil do utilizador.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -11,8 +13,18 @@ from mcp.server.fastmcp import FastMCP
 from .. import audit
 from ..client import OfficegestClient
 from ._shared import (
+    executar_eliminacao,
+    registar_tools_eliminacao,
     simular_escrita,
 )
+
+# Campos do perfil que a API deixa mudar; emails e telemóvel só se mudam na
+# aplicação web, numa sessão iniciada num dispositivo confiável.
+_CAMPOS_PERFIL = (
+    "name", "short_name", "address", "postal_code", "city", "country_code", "phone", "phone2",
+)
+_FOTO_MAX_BYTES = 110_000
+_TIPOS_FOTO = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG": "image/png", b"GIF8": "image/gif"}
 
 
 def _mascarar(destinatario: str) -> str:
@@ -506,3 +518,115 @@ def register(mcp: FastMCP, client: OfficegestClient) -> None:
             "max_users": data.get("max_users"),
             "sessoes": sessoes,
         }
+
+    @mcp.tool()
+    async def obter_perfil() -> dict[str, Any]:
+        """Dados de contacto do utilizador com que o MCP está ligado (`GET
+        /profile`): nome, morada, telefones, emails e se tem foto. Para "quem
+        sou eu no Officegest?" ou antes de `atualizar_perfil`.
+
+        Returns:
+            {"id", "name", "short_name", "address", "postal_code", "city",
+            "country_code", "phone", "phone2", "mobile_phone", "email",
+            "email_2", "email_3", "has_photo", "avatar_url"}.
+        """
+        response = await client.get("/profile")
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    @mcp.tool()
+    async def atualizar_perfil(
+        nome: str | None = None,
+        nome_abreviado: str | None = None,
+        morada: str | None = None,
+        codigo_postal: str | None = None,
+        localidade: str | None = None,
+        codigo_pais: str | None = None,
+        telefone: str | None = None,
+        telefone2: str | None = None,
+    ) -> dict[str, Any]:
+        """Altera os dados do próprio utilizador (`PATCH /profile`): nome,
+        morada, código postal, localidade, país e telefones fixos. Os emails e
+        o telemóvel não se mudam pela API: só na aplicação web, numa sessão
+        iniciada num dispositivo confiável. A palavra-passe também não.
+
+        Args:
+            nome: nome completo.
+            nome_abreviado: nome abreviado.
+            morada: morada.
+            codigo_postal: código postal.
+            localidade: localidade.
+            codigo_pais: país, código ISO de 2 letras (ex. "PT").
+            telefone: telefone.
+            telefone2: segundo telefone.
+
+        Returns:
+            O perfil atualizado (mesmos campos de `obter_perfil`).
+
+        Erros:
+            422 se o país não for um código ISO conhecido. ValueError se não
+            houver nada para alterar.
+        """
+        valores = (nome, nome_abreviado, morada, codigo_postal, localidade, codigo_pais, telefone, telefone2)
+        dados = {c: v for c, v in zip(_CAMPOS_PERFIL, valores, strict=True) if v is not None}
+        if not dados:
+            raise ValueError(
+                "Indica pelo menos um campo a alterar. Emails e telemóvel só se mudam na "
+                "aplicação web, numa sessão iniciada num dispositivo confiável."
+            )
+        response = await client.patch("/profile", json=dados)
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    @mcp.tool()
+    async def atualizar_foto_perfil(conteudo_base64: str, nome_ficheiro: str = "foto") -> dict[str, Any]:
+        """Carrega ou substitui a foto do próprio utilizador (`POST
+        /profile/photo`). JPG, PNG ou GIF até 110000 bytes. Retira-se com
+        `eliminar_foto_perfil`.
+
+        Args:
+            conteudo_base64: a imagem em base64, com ou sem o prefixo
+                "data:image/...;base64,".
+            nome_ficheiro: nome do ficheiro (a extensão é acrescentada).
+
+        Returns:
+            O perfil atualizado ("has_photo" true, "avatar_url").
+
+        Erros:
+            ValueError se o base64 for inválido, a imagem não for JPG/PNG/GIF
+            ou passar de 110000 bytes. 422 se a API recusar o ficheiro.
+        """
+        texto = conteudo_base64.strip()
+        if texto.startswith("data:") and "," in texto:
+            texto = texto.split(",", 1)[1]
+        try:
+            conteudo = base64.b64decode(texto, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("'conteudo_base64' não é base64 válido.") from exc
+        tipo = next((t for assinatura, t in _TIPOS_FOTO.items() if conteudo.startswith(assinatura)), None)
+        if tipo is None:
+            raise ValueError("A foto tem de ser JPG, PNG ou GIF.")
+        if len(conteudo) > _FOTO_MAX_BYTES:
+            raise ValueError(f"A foto tem {len(conteudo)} bytes; o máximo é {_FOTO_MAX_BYTES}.")
+        extensao = tipo.split("/")[1].replace("jpeg", "jpg")
+        nome = f"{nome_ficheiro.rsplit('.', 1)[0] or 'foto'}.{extensao}"
+        response = await client.post("/profile/photo", files={"file": (nome, conteudo, tipo)})
+        return response.get("data", {}) if isinstance(response, dict) else {}
+
+    async def eliminar_foto_perfil(confirm: bool = False) -> dict[str, Any]:
+        """Retira a foto do próprio utilizador (`DELETE /profile/photo`).
+
+        Por omissão (`confirm=False`) só simula; passa `confirm=True` para
+        retirar.
+
+        Args:
+            confirm: `False` (omissão) só simula; `True` retira a sério.
+
+        Returns:
+            Simulação: "simulacao", "aviso", "pedido". Com `confirm=True`:
+            {"eliminado": true}.
+        """
+        return await executar_eliminacao(
+            client, acao="eliminar_foto_perfil", endpoint="/profile/photo",
+            descricao="retirar a foto do perfil do utilizador", confirm=confirm,
+        )
+
+    registar_tools_eliminacao(mcp, client, eliminar_foto_perfil)

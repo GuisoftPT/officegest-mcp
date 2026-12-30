@@ -33,6 +33,7 @@ MODULE_REQUIREMENTS: dict[str, str] = {
     # vazio) — apesar do nome sugerir um addon de parceiro, a API trata-o
     # como módulo normal, mesmo mecanismo dos restantes acima.
     "drive360": "drive360",
+    "dms": "dms",
 }
 
 

@@ -98,6 +98,9 @@ _PALAVRAS: dict[str, str] = {
     "disponibilidade": "disponibilidade", "assiduidade": "assiduidade",
     "contactos": "contactos", "contacto": "contacto", "logotipo": "logótipo",
     "reparacao": "reparação", "crm": "CRM",
+    "dms": "DMS", "qr": "QR", "conteudo": "conteúdo", "pagina": "página", "paginas": "páginas",
+    "juncao": "junção", "indexacao": "indexação", "aprovacao": "aprovação",
+    "aprovacoes": "aprovações", "associaveis": "associáveis",
 }
 
 
